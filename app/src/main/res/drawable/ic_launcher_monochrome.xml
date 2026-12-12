@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer coin ring for Android 13+ Material You themed icons -->
+    <path
+        android:fillColor="#FF000000"
+        android:fillType="evenOdd"
+        android:pathData="M54,26 A28,28 0 1,1 53.99,26 Z M54,30.5 A23.5,23.5 0 1,0 54.01,30.5 Z" />
+    <!-- Crisp monochrome Peso '₱' emblem -->
+    <path
+        android:fillColor="#FF000000"
+        android:fillType="evenOdd"
+        android:pathData="M45.5,38.0 H56.2 C62.1,38.0 66.2,41.5 66.2,46.8 C66.2,52.1 62.1,55.6 56.2,55.6 H50.7 V67.0 C50.7,67.9 50.0,68.6 49.1,68.6 H47.1 C46.2,68.6 45.5,67.9 45.5,67.0 V38.0 Z M50.7,42.6 V51.0 H55.9 C59.1,51.0 61.0,49.4 61.0,46.8 C61.0,44.2 59.1,42.6 55.9,42.6 H50.7 Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M41.8,43.8 H68.2 C68.9,43.8 69.5,44.4 69.5,45.1 C69.5,45.8 68.9,46.4 68.2,46.4 H41.8 C41.1,46.4 40.5,45.8 40.5,45.1 C40.5,44.4 41.1,43.8 41.8,43.8 Z M41.8,48.0 H68.2 C68.9,48.0 69.5,48.6 69.5,49.3 C69.5,50.0 68.9,50.6 68.2,50.6 H41.8 C41.1,50.6 40.5,50.0 40.5,49.3 C40.5,48.6 41.1,48.0 41.8,48.0 Z" />
+</vector>

@@ -1,0 +1,21 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Exact path from dimeApp/Assets.xcassets/Icons/search.imageset/search-normal-1.svg -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M11.5,21C16.7467,21 21,16.7467 21,11.5C21,6.2533 16.7467,2 11.5,2C6.2533,2 2,6.2533 2,11.5C2,16.7467 6.2533,21 11.5,21Z"
+        android:strokeWidth="1.9"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M22,22L20,20"
+        android:strokeWidth="1.9"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

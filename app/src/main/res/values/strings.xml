@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">Barya</string>
+    <string name="tab_log">Log tab</string>
+    <string name="tab_insights">Insights tab</string>
+    <string name="tab_add">Add New Transaction</string>
+    <string name="tab_plan">Plan tab</string>
+    <string name="tab_settings">Settings tab</string>
+    <string name="search_placeholder">Search</string>
+    <string name="search_empty_title">Search by note, category, amount or date</string>
+    <string name="log_empty_title">No logs yet</string>
+    <string name="insights_title">Insights</string>
+    <string name="insights_empty_title">No insights yet</string>
+    <string name="budgets_title">Budgets</string>
+    <string name="budgets_empty_title">No budgets yet</string>
+    <string name="debts_title">Debts</string>
+    <string name="debts_empty_title">No debts logged yet</string>
+    <string name="settings_title">Settings</string>
+    <string name="barya_footer">Barya · 100% Offline, Ad-Free &amp; Private</string>
+</resources>

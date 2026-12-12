@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Motion / Sparkles glyph for Animated Charts -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,3L13.9,8.8L19.8,10.7L13.9,12.6L12,18.5L10.1,12.6L4.2,10.7L10.1,8.8L12,3ZM18.5,15.5L19.4,18.1L22,19L19.4,19.9L18.5,22.5L17.6,19.9L15,19L17.6,18.1L18.5,15.5Z" />
+</vector>
