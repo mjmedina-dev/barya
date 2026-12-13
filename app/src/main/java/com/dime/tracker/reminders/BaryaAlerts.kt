@@ -134,7 +134,11 @@ object BaryaAlerts {
             .addAction(
                 0,
                 context.getString(if (budgets.isEmpty()) R.string.action_set_budget else R.string.action_edit_budget),
-                BaryaReminderScheduler.buildActivityPendingIntent(context, LaunchShortcutAction.NEW_BUDGET, 4202)
+                BaryaReminderScheduler.buildActivityPendingIntent(
+                    context,
+                    if (budgets.isEmpty()) LaunchShortcutAction.NEW_BUDGET else LaunchShortcutAction.OPEN_BUDGETS,
+                    4202
+                )
             )
             .addAction(
                 0,

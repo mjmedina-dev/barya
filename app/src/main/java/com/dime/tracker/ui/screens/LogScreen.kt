@@ -742,7 +742,9 @@ fun LogScreen(
                     DimeEmptyState(
                         iconRes = R.drawable.ic_tray,
                         title = if (filterMode == LogFilterMode.UPCOMING) "No upcoming logs"
-                        else stringResource(R.string.log_empty_title)
+                        else stringResource(R.string.log_empty_title),
+                        actionLabel = if (filterMode == LogFilterMode.ALL) "Add Transaction" else null,
+                        onAction = if (filterMode == LogFilterMode.ALL) onAddClick else null
                     )
                 }
             } else {

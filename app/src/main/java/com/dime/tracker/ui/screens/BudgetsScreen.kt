@@ -547,7 +547,7 @@ private fun BudgetsContent(
 
         items(
             count = tileRows.size,
-            key = { idx -> "row_$idx" },
+            key = { idx -> "row_${tileRows[idx].joinToString("_") { it.budget.id.toString() }}" },
             contentType = { "budget_row" }
         ) { rowIndex ->
             val pair = tileRows[rowIndex]
@@ -1311,11 +1311,17 @@ private fun DebtEditorDialog(
                 }
 
                 if (onDelete != null) {
+                    var confirmDelete by remember { mutableStateOf(false) }
                     TextButton(
-                        onClick = onDelete,
+                        onClick = {
+                            if (confirmDelete) onDelete() else confirmDelete = true
+                        },
                         modifier = Modifier.align(Alignment.Start)
                     ) {
-                        Text("Delete Debt", color = colors.alertRed)
+                        Text(
+                            text = if (confirmDelete) "Tap again to confirm delete" else "Delete Debt",
+                            color = colors.alertRed
+                        )
                     }
                 }
             }

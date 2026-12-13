@@ -196,7 +196,8 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
             db.deleteBudget(budgetId)
             _budgets.value = db.getAllBudgets()
             if (_settings.value.widgetBudgetId == budgetId) {
-                updateSettings { it.copy(widgetBudgetId = null) }
+                _settings.update { it.copy(widgetBudgetId = null) }
+                SettingsStore.save(prefs, _settings.value)
             }
             refreshWidgets()
         }
@@ -242,7 +243,14 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
             if (before.billReminders != updated.billReminders || before.debtReminders != updated.debtReminders) {
                 runCatching { BaryaReminderScheduler.syncDailyDigest(appContext, updated) }
             }
-            refreshWidgets()
+            val affectsWidgets = before.currencyCode != updated.currencyCode ||
+                before.themeMode != updated.themeMode ||
+                before.startWeekOnMonday != updated.startWeekOnMonday ||
+                before.hideWidgetAmounts != updated.hideWidgetAmounts ||
+                before.widgetBudgetId != updated.widgetBudgetId ||
+                before.showCents != updated.showCents ||
+                before.incomeTracking != updated.incomeTracking
+            if (affectsWidgets) refreshWidgets()
         }
     }
 
@@ -273,18 +281,21 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
     override suspend fun restoreBackupJson(json: String): Int = withContext(ioDispatcher) {
         val snapshot = BackupCodec.decode(json)
         db.replaceAll(snapshot.categories, snapshot.transactions, snapshot.budgets, snapshot.debts)
-        snapshot.settings?.let { restored ->
-            _settings.update {
-                it.copy(
+        _settings.update { current ->
+            val restored = snapshot.settings
+            if (restored != null) {
+                current.copy(
                     currencyCode = restored.currencyCode,
                     startWeekOnMonday = restored.startWeekOnMonday,
                     showCents = restored.showCents,
                     incomeTracking = restored.incomeTracking,
                     widgetBudgetId = null
                 )
+            } else {
+                current.copy(widgetBudgetId = null)
             }
-            SettingsStore.save(prefs, _settings.value)
         }
+        SettingsStore.save(prefs, _settings.value)
         BaryaAlerts.clearAlertState(appContext)
         reloadFromDbSync()
         snapshot.transactions.size

@@ -93,51 +93,65 @@ object BackupCodec {
         fun JSONObject.optIntOrNull(key: String): Int? = if (has(key) && !isNull(key)) getInt(key) else null
         fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 
-        val categories = root.optJSONArray("categories")?.objects().orEmpty().map { o ->
-            Category(
-                id = o.getLong("id"), name = o.getString("name"), emoji = o.getString("emoji"),
-                colorHex = o.getLong("colorHex"), type = TransactionType.valueOf(o.getString("type")),
-                isDefault = o.optBoolean("isDefault"),
-                systemKey = if (o.has("systemKey") && !o.isNull("systemKey")) o.getString("systemKey") else null
-            )
+        return try {
+            val categories = root.optJSONArray("categories")?.objects().orEmpty().map { o ->
+                Category(
+                    id = o.getLong("id"), name = o.getString("name"), emoji = o.getString("emoji"),
+                    colorHex = o.getLong("colorHex"), type = TransactionType.valueOf(o.getString("type")),
+                    isDefault = o.optBoolean("isDefault"),
+                    systemKey = if (o.has("systemKey") && !o.isNull("systemKey")) o.getString("systemKey") else null
+                )
+            }
+            require(categories.isNotEmpty()) { "Backup contains no categories" }
+            val transactions = root.optJSONArray("transactions")?.objects().orEmpty().map { o ->
+                val amount = o.getDouble("amount")
+                require(amount.isFinite() && amount > 0.0) { "Invalid transaction amount in backup" }
+                Transaction(
+                    id = o.getLong("id"), amount = amount, note = o.optString("note"),
+                    categoryId = o.getLong("categoryId"), type = TransactionType.valueOf(o.getString("type")),
+                    dateEpochDay = o.getLong("date"), createdAtMillis = o.optLong("createdAt"),
+                    repeatCycle = runCatching { RepeatCycle.valueOf(o.optString("repeat")) }.getOrDefault(RepeatCycle.NONE),
+                    templateId = o.optLongOrNull("templateId"),
+                    lastGeneratedEpochDay = o.optLongOrNull("lastGenerated")
+                )
+            }
+            val budgets = root.optJSONArray("budgets")?.objects().orEmpty().map { o ->
+                val limit = o.getDouble("limit")
+                require(limit.isFinite() && limit > 0.0) { "Invalid budget limit in backup" }
+                Budget(
+                    id = o.getLong("id"), categoryId = o.optLongOrNull("categoryId"),
+                    limitAmount = limit,
+                    period = runCatching { BudgetPeriod.valueOf(o.optString("period")) }.getOrDefault(BudgetPeriod.MONTHLY),
+                    cycleAnchor = runCatching { BudgetCycleAnchor.valueOf(o.optString("anchor")) }.getOrDefault(BudgetCycleAnchor.STARTS_ON),
+                    cycleDay = o.optIntOrNull("cycleDay")
+                )
+            }
+            val debts = root.optJSONArray("debts")?.objects().orEmpty().map { o ->
+                val total = o.getDouble("total")
+                val paid = o.optDouble("paid", 0.0)
+                require(total.isFinite() && total > 0.0 && paid.isFinite() && paid >= 0.0) { "Invalid debt amount in backup" }
+                Debt(
+                    id = o.getLong("id"), personName = o.getString("person"), note = o.optString("note"),
+                    emoji = o.optString("emoji", "🤝"), colorHex = o.optLong("colorHex", 0xFF279AF4L),
+                    totalAmount = total, paidAmount = paid,
+                    direction = runCatching { DebtDirection.valueOf(o.optString("direction")) }.getOrDefault(DebtDirection.OWED_TO_ME),
+                    createdEpochDay = o.getLong("created"), dueEpochDay = o.optLongOrNull("due"),
+                    isSettled = o.optBoolean("settled")
+                )
+            }
+            val settings = root.optJSONObject("settings")?.let { s ->
+                AppSettings(
+                    currencyCode = s.optString("currencyCode", "PHP"),
+                    startWeekOnMonday = s.optBoolean("startWeekOnMonday", true),
+                    showCents = s.optBoolean("showCents", true),
+                    incomeTracking = s.optBoolean("incomeTracking", true)
+                )
+            }
+            Snapshot(categories, transactions, budgets, debts, settings)
+        } catch (e: IllegalArgumentException) {
+            throw e
+        } catch (_: Exception) {
+            throw IllegalArgumentException("Backup file is corrupted or incomplete")
         }
-        val transactions = root.optJSONArray("transactions")?.objects().orEmpty().map { o ->
-            Transaction(
-                id = o.getLong("id"), amount = o.getDouble("amount"), note = o.optString("note"),
-                categoryId = o.getLong("categoryId"), type = TransactionType.valueOf(o.getString("type")),
-                dateEpochDay = o.getLong("date"), createdAtMillis = o.optLong("createdAt"),
-                repeatCycle = runCatching { RepeatCycle.valueOf(o.optString("repeat")) }.getOrDefault(RepeatCycle.NONE),
-                templateId = o.optLongOrNull("templateId"),
-                lastGeneratedEpochDay = o.optLongOrNull("lastGenerated")
-            )
-        }
-        val budgets = root.optJSONArray("budgets")?.objects().orEmpty().map { o ->
-            Budget(
-                id = o.getLong("id"), categoryId = o.optLongOrNull("categoryId"),
-                limitAmount = o.getDouble("limit"),
-                period = runCatching { BudgetPeriod.valueOf(o.optString("period")) }.getOrDefault(BudgetPeriod.MONTHLY),
-                cycleAnchor = runCatching { BudgetCycleAnchor.valueOf(o.optString("anchor")) }.getOrDefault(BudgetCycleAnchor.STARTS_ON),
-                cycleDay = o.optIntOrNull("cycleDay")
-            )
-        }
-        val debts = root.optJSONArray("debts")?.objects().orEmpty().map { o ->
-            Debt(
-                id = o.getLong("id"), personName = o.getString("person"), note = o.optString("note"),
-                emoji = o.optString("emoji", "🤝"), colorHex = o.optLong("colorHex", 0xFF279AF4L),
-                totalAmount = o.getDouble("total"), paidAmount = o.optDouble("paid", 0.0),
-                direction = runCatching { DebtDirection.valueOf(o.optString("direction")) }.getOrDefault(DebtDirection.OWED_TO_ME),
-                createdEpochDay = o.getLong("created"), dueEpochDay = o.optLongOrNull("due"),
-                isSettled = o.optBoolean("settled")
-            )
-        }
-        val settings = root.optJSONObject("settings")?.let { s ->
-            AppSettings(
-                currencyCode = s.optString("currencyCode", "PHP"),
-                startWeekOnMonday = s.optBoolean("startWeekOnMonday", true),
-                showCents = s.optBoolean("showCents", true),
-                incomeTracking = s.optBoolean("incomeTracking", true)
-            )
-        }
-        return Snapshot(categories, transactions, budgets, debts, settings)
     }
 }

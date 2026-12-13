@@ -117,15 +117,19 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         requestHighRefreshRateDisplayMode()
         enableEdgeToEdge()
-        // Rotation keeps the unlocked state; a cold start locks only if a PIN is actually set.
-        val hasPin = viewModel.uiState.value.settings.hasPasscode
-        locked.value = savedInstanceState?.getBoolean(STATE_LOCKED, hasPin) ?: hasPin
+        // Rotation keeps the unlocked state; process death after auto-lock timeout re-locks.
+        val settings = viewModel.uiState.value.settings
+        val hasPin = settings.hasPasscode
+        val wasLocked = savedInstanceState?.getBoolean(STATE_LOCKED, hasPin) ?: hasPin
+        val bgAt = SettingsStore.prefs(applicationContext).getLong(SettingsStore.KEY_BACKGROUNDED_AT, 0L)
+        val timedOutAfterDeath = hasPin && savedInstanceState != null && !wasLocked &&
+            bgAt > 0L && (System.currentTimeMillis() - bgAt) >= settings.autoLockSeconds * 1000L
+        locked.value = wasLocked || timedOutAfterDeath
         if (savedInstanceState == null) {
             pendingShortcut.value = consumeShortcut(intent)
             lifecycleScope.launch(Dispatchers.IO) {
-                // Re-arm reminders / midnight rollover (e.g. after an update) and refresh widgets.
+                // Re-arm reminders / midnight rollover (e.g. after an update); repository init refreshes widgets.
                 runCatching { BaryaReminderScheduler.ensureAllScheduled(applicationContext) }
-                runCatching { BaryaWidgetUpdater.updateAllSync(applicationContext) }
             }
         }
         setContent {
@@ -149,6 +153,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        SettingsStore.prefs(applicationContext).edit().remove(SettingsStore.KEY_BACKGROUNDED_AT).apply()
         if (suppressNextAutoLock) {
             suppressNextAutoLock = false
             backgroundedAtElapsed = 0L
@@ -165,7 +170,14 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations) backgroundedAtElapsed = SystemClock.elapsedRealtime()
+        if (!isChangingConfigurations) {
+            backgroundedAtElapsed = SystemClock.elapsedRealtime()
+            if (!suppressNextAutoLock) {
+                SettingsStore.prefs(applicationContext).edit()
+                    .putLong(SettingsStore.KEY_BACKGROUNDED_AT, System.currentTimeMillis())
+                    .apply()
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -317,7 +329,9 @@ private fun BaryaAppScreen(
             val result = runCatching {
                 val json = viewModel.buildBackupJson()
                 withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri, "w")!!.use { it.write(json.toByteArray()) }
+                    val out = runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
+                        ?: context.contentResolver.openOutputStream(uri, "w")!!
+                    out.use { it.write(json.toByteArray()) }
                 }
             }
             snack(if (result.isSuccess) "Backup saved" else "Backup failed: ${result.exceptionOrNull()?.message}")
@@ -481,8 +495,8 @@ private fun BaryaAppScreen(
                 onAddCategory = { viewModel.addCategory(it) },
                 onDeleteCategory = viewModel::deleteCategory,
                 onExportCsv = {
-                    val csv = viewModel.buildCsvExport()
                     scope.launch {
+                        val csv = withContext(Dispatchers.Default) { viewModel.buildCsvExport() }
                         val shareIntent = withContext(Dispatchers.IO) {
                             runCatching {
                                 val dir = File(context.cacheDir, "exports").apply { mkdirs() }

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -193,6 +194,7 @@ fun AddTransactionSheet(
         }
         if (lastNumberSegment == "0") {
             expression = expression.dropLast(1) + key
+            centsBuffer = kotlin.math.round((DimeAnalytics.evaluateCalculatorExpression(expression) ?: 0.0) * 100.0).toLong()
             return
         }
         val parts = lastNumberSegment.split(".")
@@ -246,6 +248,7 @@ fun AddTransactionSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 18.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -499,7 +502,9 @@ fun AddTransactionSheet(
                                             suggestion.amount.toString()
                                         }
                                     }
-                                    selectedCategoryId = suggestion.categoryId
+                                    if (filteredCategories.any { it.id == suggestion.categoryId }) {
+                                        selectedCategoryId = suggestion.categoryId
+                                    }
                                 }
                         ) {
                             Row(

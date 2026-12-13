@@ -366,6 +366,22 @@ object DimeAnalytics {
     private val STEPPER_DAY_FMT = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US)
     private val STEPPER_SHORT_DAY_FMT = DateTimeFormatter.ofPattern("d MMM", Locale.US)
     private val STEPPER_MONTH_FMT = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US)
+    private val CSV_AMOUNT_CLEAN_REGEX = Regex("[^0-9.\\-]")
+
+    private val INT_NUMBER_FMT = ThreadLocal.withInitial {
+        NumberFormat.getNumberInstance(Locale.US).apply {
+            minimumFractionDigits = 0
+            maximumFractionDigits = 0
+            roundingMode = RoundingMode.HALF_UP
+        }
+    }
+    private val DEC2_NUMBER_FMT = ThreadLocal.withInitial {
+        NumberFormat.getNumberInstance(Locale.US).apply {
+            minimumFractionDigits = 2
+            maximumFractionDigits = 2
+            roundingMode = RoundingMode.HALF_UP
+        }
+    }
 
     fun splitCurrency(
         amount: Double,
@@ -380,10 +396,14 @@ object DimeAnalytics {
             smartOmitZeroCents && !hasNonZeroCents -> 0
             else -> currency.defaultDecimals
         }
-        val formatter = NumberFormat.getNumberInstance(Locale.US).apply {
-            minimumFractionDigits = decimals
-            maximumFractionDigits = decimals
-            roundingMode = RoundingMode.HALF_UP
+        val formatter = when (decimals) {
+            0 -> INT_NUMBER_FMT.get()!!
+            2 -> DEC2_NUMBER_FMT.get()!!
+            else -> NumberFormat.getNumberInstance(Locale.US).apply {
+                minimumFractionDigits = decimals
+                maximumFractionDigits = decimals
+                roundingMode = RoundingMode.HALF_UP
+            }
         }
         val signPrefix = when {
             amount < -0.0001 -> "-"
@@ -1099,7 +1119,7 @@ object DimeAnalytics {
             val cells = splitCsvLine(line)
             val date = cells.getOrNull(dateCol)?.let(::parseImportDate)
             val rawAmount = cells.getOrNull(amountCol)
-                ?.replace(Regex("[^0-9.\\-]"), "")
+                ?.replace(CSV_AMOUNT_CLEAN_REGEX, "")
                 ?.toDoubleOrNull()
             if (date == null || rawAmount == null || rawAmount == 0.0) {
                 skipped++

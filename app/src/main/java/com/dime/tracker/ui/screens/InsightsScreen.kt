@@ -59,9 +59,13 @@ import com.dime.tracker.ui.components.DimeTrendBarChart
 import com.dime.tracker.ui.components.SectionHeader
 import com.dime.tracker.ui.theme.BaryaTheme
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.max
+
+private val INSIGHTS_DATE_FMT = DateTimeFormatter.ofPattern("d MMM", Locale.US)
+private val INSIGHTS_YEAR_DATE_FMT = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US)
 
 @Composable
 fun InsightsScreen(
@@ -413,7 +417,11 @@ fun InsightsScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = "${tx.localDate}",
+                                                text = if (tx.localDate.year == today.year) {
+                                                    tx.localDate.format(INSIGHTS_DATE_FMT)
+                                                } else {
+                                                    tx.localDate.format(INSIGHTS_YEAR_DATE_FMT)
+                                                },
                                                 style = MaterialTheme.typography.labelMedium,
                                                 color = BaryaTheme.colors.subtitleText
                                             )

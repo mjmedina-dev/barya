@@ -197,6 +197,9 @@ object BaryaWidgetUpdater {
         val monthTx: List<Transaction> by lazy {
             DimeAnalytics.filterByPeriod(pastTx, TimePeriod.MONTH, today, settings.startWeekOnMonday)
         }
+        val monthExpenseBreakdown by lazy {
+            DimeAnalytics.calculateCategoryBreakdown(monthTx, categoriesById, TransactionType.EXPENSE)
+        }
 
         fun money(amount: Double, showCents: Boolean = settings.showCents, signed: Boolean = false): String =
             DimeAnalytics.formatCurrency(amount, currency, showCents, signed)
@@ -249,9 +252,7 @@ object BaryaWidgetUpdater {
         if (rowCount == 0) return v
 
         v.tint(p.subtitle, R.id.ql_recent_title, R.id.ql_recent_empty)
-        val recent = if (d.hidden) emptyList() else d.pastTx
-            .sortedWith(compareByDescending<Transaction> { it.dateEpochDay }.thenByDescending { it.createdAtMillis })
-            .take(rowCount)
+        val recent = if (d.hidden) emptyList() else d.pastTx.take(rowCount)
         for (i in 0 until rowCount) {
             val ids = QL_ROWS[i]
             val tx = recent.getOrNull(i)
@@ -366,8 +367,7 @@ object BaryaWidgetUpdater {
             else -> 0
         }
         if (catCount > 0) {
-            val breakdown = DimeAnalytics.calculateCategoryBreakdown(d.monthTx, d.categoriesById, TransactionType.EXPENSE)
-                .take(catCount)
+            val breakdown = d.monthExpenseBreakdown.take(catCount)
             for (i in 0 until catCount) {
                 val ids = IN_CATS[i]
                 val item = breakdown.getOrNull(i)

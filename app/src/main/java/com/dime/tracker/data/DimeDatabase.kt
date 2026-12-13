@@ -478,13 +478,13 @@ class DimeDatabase private constructor(context: Context) :
         delete("debts", null, null)
         delete("categories", null, null)
         categories.forEach { cat ->
-            insert("categories", null, categoryValues(cat).apply { put("id", cat.id) })
+            insertOrThrow("categories", null, categoryValues(cat).apply { put("id", cat.id) })
         }
         transactions.forEach { tx ->
-            insert("transactions", null, transactionValues(tx, includeCreated = true).apply { put("id", tx.id) })
+            insertOrThrow("transactions", null, transactionValues(tx, includeCreated = true).apply { put("id", tx.id) })
         }
         budgets.forEach { b ->
-            insert("budgets", null, ContentValues().apply {
+            insertOrThrow("budgets", null, ContentValues().apply {
                 put("id", b.id)
                 if (b.categoryId != null) put("category_id", b.categoryId) else putNull("category_id")
                 put("limit_amount", b.limitAmount)
@@ -493,7 +493,7 @@ class DimeDatabase private constructor(context: Context) :
                 if (b.cycleDay != null) put("cycle_day", b.cycleDay) else putNull("cycle_day")
             })
         }
-        debts.forEach { d -> insert("debts", null, debtValues(d).apply { put("id", d.id) }) }
+        debts.forEach { d -> insertOrThrow("debts", null, debtValues(d).apply { put("id", d.id) }) }
         seedDebtCategories(this)
         Unit
     }
