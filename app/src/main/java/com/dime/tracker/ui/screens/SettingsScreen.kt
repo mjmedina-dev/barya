@@ -87,6 +87,7 @@ import com.dime.tracker.model.NumberEntryMode
 import com.dime.tracker.model.PinHasher
 import com.dime.tracker.model.ThemeMode
 import com.dime.tracker.model.TransactionType
+import com.dime.tracker.model.WidgetStyle
 import com.dime.tracker.reminders.BaryaReminderScheduler
 import com.dime.tracker.ui.components.CategoryEmojiTile
 import com.dime.tracker.ui.components.DimeChoicePill
@@ -123,6 +124,7 @@ fun SettingsScreen(
     var currentPage by rememberSaveable { mutableStateOf(SettingsSubPage.ROOT) }
     var showAutoLockDialog by remember { mutableStateOf(false) }
     var showWidgetBudgetDialog by remember { mutableStateOf(false) }
+    var showWidgetStyleDialog by remember { mutableStateOf(false) }
     var showRestoreConfirm by remember { mutableStateOf(false) }
     var categoryTabType by rememberSaveable { mutableStateOf(TransactionType.EXPENSE) }
 
@@ -222,6 +224,7 @@ fun SettingsScreen(
                     ?: "Automatic",
                 onOpenAutoLock = { showAutoLockDialog = true },
                 onOpenWidgetBudget = { showWidgetBudgetDialog = true },
+                onOpenWidgetStyle = { showWidgetStyleDialog = true },
                 onExportBackup = onExportBackup,
                 onRestoreBackup = { showRestoreConfirm = true },
                 onImportCsv = onImportCsv
@@ -644,6 +647,16 @@ fun SettingsScreen(
         )
     }
 
+    if (showWidgetStyleDialog) {
+        SettingsChoiceDialog(
+            title = "Widget Style",
+            options = WidgetStyle.entries.map { it to it.label },
+            selected = settings.widgetStyle,
+            onSelect = { style -> onUpdateSettings { it.copy(widgetStyle = style) } },
+            onDismiss = { showWidgetStyleDialog = false }
+        )
+    }
+
     if (showRestoreConfirm) {
         AlertDialog(
             onDismissRequest = { showRestoreConfirm = false },
@@ -759,6 +772,7 @@ private fun SettingsRootContent(
     widgetBudgetLabel: String,
     onOpenAutoLock: () -> Unit,
     onOpenWidgetBudget: () -> Unit,
+    onOpenWidgetStyle: () -> Unit,
     onExportBackup: () -> Unit,
     onRestoreBackup: () -> Unit,
     onImportCsv: () -> Unit
@@ -1029,6 +1043,14 @@ private fun SettingsRootContent(
                     title = "Insights Widget Budget",
                     trailingValue = widgetBudgetLabel,
                     onClick = onOpenWidgetBudget
+                )
+                SettingsRowDivider()
+                DimeSettingsRow(
+                    iconRes = R.drawable.ic_sf_sun,
+                    badgeColor = colors.badgeOcean,
+                    title = "Widget Style",
+                    trailingValue = settings.widgetStyle.label,
+                    onClick = onOpenWidgetStyle
                 )
             }
         }
@@ -1495,7 +1517,10 @@ fun NewCategoryDialog(
         shape = MaterialTheme.shapes.large,
         title = { Text("New Category", color = colors.primaryText) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TransactionType.entries.forEach { t ->
                         DimeChoicePill(
@@ -1521,24 +1546,44 @@ fun NewCategoryDialog(
                     )
                 }
 
-                Text("Emoji", style = MaterialTheme.typography.labelLarge, color = colors.subtitleText)
-                Row(
+                OutlinedTextField(
+                    value = emoji,
+                    onValueChange = { raw ->
+                        DimeColorPalette.extractLastGrapheme(raw)?.let { emoji = it }
+                    },
+                    label = { Text("Emoji (tap to pick from keyboard)") },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text("Quick Emojis", style = MaterialTheme.typography.labelLarge, color = colors.subtitleText)
+                val emojiRows = remember {
+                    val all = DimeColorPalette.quickEmojis
+                    val half = (all.size + 1) / 2
+                    listOf(all.take(half), all.drop(half))
+                }
+                Column(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    DimeColorPalette.quickEmojis.forEach { candidate ->
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(MaterialTheme.shapes.small)
-                                .background(
-                                    if (emoji == candidate) colors.darkBackground
-                                    else colors.secondaryBackground
-                                )
-                                .clickable { emoji = candidate },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(text = candidate, fontSize = 18.sp)
+                    emojiRows.forEach { rowEmojis ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            rowEmojis.forEach { candidate ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(MaterialTheme.shapes.small)
+                                        .background(
+                                            if (emoji == candidate) colors.darkBackground
+                                            else colors.secondaryBackground
+                                        )
+                                        .clickable { emoji = candidate },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(text = candidate, fontSize = 18.sp)
+                                }
+                            }
                         }
                     }
                 }

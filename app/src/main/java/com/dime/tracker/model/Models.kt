@@ -86,6 +86,12 @@ enum class ThemeMode(val label: String) {
     DARK("Dark")
 }
 
+enum class WidgetStyle(val label: String) {
+    AUTO("Auto (Nothing Lucent)"),
+    LUCENT("Lucent Glass"),
+    SOLID("Classic Solid")
+}
+
 enum class AppFontChoice(val label: String, val shortLabel: String) {
     ROUNDED("Rounded (Dime)", "Rounded"),
     ATKINSON("Atkinson Hyperlegible", "Atkinson"),
@@ -212,6 +218,7 @@ data class AppSettings(
     val hideWidgetAmounts: Boolean = false,
     /** Budget shown on the Insights widget; null = overall budget (or first one). */
     val widgetBudgetId: Long? = null,
+    val widgetStyle: WidgetStyle = WidgetStyle.AUTO,
     val budgetAlerts: Boolean = true,
     val billReminders: Boolean = true,
     val debtReminders: Boolean = true,
@@ -350,10 +357,36 @@ object DimeColorPalette {
     )
 
     val quickEmojis: List<String> = listOf(
-        "🍔", "☕", "🛒", "🚌", "⛽", "🛍️", "⚡", "🏠",
-        "🎬", "🎮", "💊", "📱", "✈️", "🎓", "🐾", "🎁",
-        "💼", "💻", "📈", "💰", "🏦", "🧾", "🏋️", "✂️"
+        // Food & Drinks
+        "🍔", "🍕", "🍜", "🍚", "🍗", "🍣", "🥗", "🥐", "🍰", "🍦", "☕", "🧋", "🍺", "🥤",
+        // Shopping & Style
+        "🛒", "🛍️", "👕", "👟", "💄", "🧴", "🕶️", "⌚",
+        // Transport & Travel
+        "🚌", "🚕", "🚗", "🏍️", "🚲", "⛽", "🅿️", "🚆", "✈️", "🏨", "🏖️",
+        // Home, Bills & Tech
+        "🏠", "🛋️", "⚡", "💧", "🌐", "📱", "💻", "🎧", "📷", "🔧", "🧹", "🧺",
+        // Health, Fitness & Care
+        "💊", "🏥", "🦷", "🏋️", "🏃", "🧘", "✂️", "💅",
+        // Fun, Media & Social
+        "🎬", "🎮", "🎵", "📚", "🎨", "🎟️", "🎉", "🍻", "🎤",
+        // Work, Money & Finance
+        "💼", "💰", "💵", "💳", "🏦", "📈", "🧾", "🪙", "💎", "🤝",
+        // Life, Family, Pets & Misc
+        "🎓", "👶", "❤️", "🐾", "🐶", "🐱", "🌱", "🎁", "⛪", "📦", "📌", "⭐"
     )
+
+    /** Extracts the last user-perceived character (handles multi-codepoint ZWJ/skin-tone/flag emojis). */
+    fun extractLastGrapheme(input: String): String? {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return null
+        val bi = java.text.BreakIterator.getCharacterInstance()
+        bi.setText(trimmed)
+        val end = bi.last()
+        val start = bi.previous()
+        return if (start != java.text.BreakIterator.DONE && end > start) {
+            trimmed.substring(start, end)
+        } else null
+    }
 
     val debtEmojis: List<String> = listOf(
         "🤝", "👤", "💳", "🏦", "🍽️", "✈️", "🎟️", "🏠",

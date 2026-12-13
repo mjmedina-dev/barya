@@ -248,6 +248,7 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
                 before.startWeekOnMonday != updated.startWeekOnMonday ||
                 before.hideWidgetAmounts != updated.hideWidgetAmounts ||
                 before.widgetBudgetId != updated.widgetBudgetId ||
+                before.widgetStyle != updated.widgetStyle ||
                 before.showCents != updated.showCents ||
                 before.incomeTracking != updated.incomeTracking
             if (affectsWidgets) refreshWidgets()

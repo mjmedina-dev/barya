@@ -8,6 +8,7 @@ import com.dime.tracker.model.LogSummaryMode
 import com.dime.tracker.model.NumberEntryMode
 import com.dime.tracker.model.PinHasher
 import com.dime.tracker.model.ThemeMode
+import com.dime.tracker.model.WidgetStyle
 
 /**
  * Single source of truth for the `dime_settings` SharedPreferences keys. The repository,
@@ -27,6 +28,7 @@ object SettingsStore {
         const val AUTO_LOCK = "auto_lock_seconds"
         const val HIDE_WIDGET = "hide_widget_amounts"
         const val WIDGET_BUDGET = "widget_budget_id"
+        const val WIDGET_STYLE = "widget_style"
         const val BUDGET_ALERTS = "budget_alerts"
         const val BILL_REMINDERS = "bill_reminders"
         const val DEBT_REMINDERS = "debt_reminders"
@@ -78,6 +80,7 @@ object SettingsStore {
             autoLockSeconds = prefs.getInt(K.AUTO_LOCK, 30).coerceAtLeast(0),
             hideWidgetAmounts = prefs.getBoolean(K.HIDE_WIDGET, false),
             widgetBudgetId = prefs.getLong(K.WIDGET_BUDGET, -1L).takeIf { it > 0 },
+            widgetStyle = enumPref(K.WIDGET_STYLE, WidgetStyle.AUTO, WidgetStyle::valueOf),
             budgetAlerts = prefs.getBoolean(K.BUDGET_ALERTS, true),
             billReminders = prefs.getBoolean(K.BILL_REMINDERS, true),
             debtReminders = prefs.getBoolean(K.DEBT_REMINDERS, true),
@@ -111,6 +114,7 @@ object SettingsStore {
             .putInt(K.AUTO_LOCK, s.autoLockSeconds)
             .putBoolean(K.HIDE_WIDGET, s.hideWidgetAmounts)
             .putLong(K.WIDGET_BUDGET, s.widgetBudgetId ?: -1L)
+            .putString(K.WIDGET_STYLE, s.widgetStyle.name)
             .putBoolean(K.BUDGET_ALERTS, s.budgetAlerts)
             .putBoolean(K.BILL_REMINDERS, s.billReminders)
             .putBoolean(K.DEBT_REMINDERS, s.debtReminders)

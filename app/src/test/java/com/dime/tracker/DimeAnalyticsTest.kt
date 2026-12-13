@@ -564,4 +564,12 @@ class DimeAnalyticsTest {
         assertEquals(BaryaWidgetUpdater.SizeClass.FULL, BaryaWidgetUpdater.sizeClassFor(250, 110))
         assertEquals(BaryaWidgetUpdater.SizeClass.LARGE, BaryaWidgetUpdater.sizeClassFor(250, 200))
     }
+
+    @Test
+    fun extractLastGrapheme_preservesMultiCodepointKeyboardEmojis() {
+        assertEquals("🧋", com.dime.tracker.model.DimeColorPalette.extractLastGrapheme("🍔🧋"))
+        assertEquals("🏋️", com.dime.tracker.model.DimeColorPalette.extractLastGrapheme("🍔🏋️"))
+        assertEquals("🇵🇭", com.dime.tracker.model.DimeColorPalette.extractLastGrapheme("🇵🇭"))
+        assertNull(com.dime.tracker.model.DimeColorPalette.extractLastGrapheme("   "))
+    }
 }

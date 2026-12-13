@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
@@ -29,6 +30,7 @@ import com.dime.tracker.model.ThemeMode
 import com.dime.tracker.model.TimePeriod
 import com.dime.tracker.model.Transaction
 import com.dime.tracker.model.TransactionType
+import com.dime.tracker.model.WidgetStyle
 import com.dime.tracker.reminders.BaryaReminderScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -78,7 +80,12 @@ object BaryaWidgetUpdater {
         val over: Int
     )
 
-    /** Widgets follow the app theme (Light / Dark / System), read from the color resources. */
+    /** Detects Nothing OS 5.0's Lucent frosted-glass theme (`nt_theme_style >= 2`). */
+    private fun isNothingLucentActive(context: Context): Boolean = runCatching {
+        Settings.Secure.getInt(context.contentResolver, "nt_theme_style", 0) >= 2
+    }.getOrDefault(false)
+
+    /** Widgets follow the app theme (Light / Dark / System) and Nothing OS 5.0 Lucent glass style. */
     private fun palette(context: Context, settings: AppSettings): Palette {
         val systemDark = (context.resources.configuration.uiMode and
             Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
@@ -87,6 +94,11 @@ object BaryaWidgetUpdater {
             ThemeMode.DARK -> true
             ThemeMode.SYSTEM -> systemDark
         }
+        val lucent = when (settings.widgetStyle) {
+            WidgetStyle.LUCENT -> true
+            WidgetStyle.SOLID -> false
+            WidgetStyle.AUTO -> isNothingLucentActive(context)
+        }
         val cfg = Configuration(context.resources.configuration).apply {
             uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
                 (if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO)
@@ -94,13 +106,32 @@ object BaryaWidgetUpdater {
         val c = context.createConfigurationContext(cfg)
         fun color(id: Int) = ContextCompat.getColor(c, id)
         return Palette(
-            card = if (dark) R.drawable.bg_widget_card_dark else R.drawable.bg_widget_card_light,
-            primaryPill = if (dark) R.drawable.bg_widget_pill_primary_dark else R.drawable.bg_widget_pill_primary_light,
-            secondaryPill = if (dark) R.drawable.bg_widget_pill_income_dark else R.drawable.bg_widget_pill_income_light,
+            card = when {
+                lucent && dark -> R.drawable.bg_widget_card_lucent_dark
+                lucent -> R.drawable.bg_widget_card_lucent_light
+                dark -> R.drawable.bg_widget_card_dark
+                else -> R.drawable.bg_widget_card_light
+            },
+            primaryPill = when {
+                lucent && dark -> R.drawable.bg_widget_pill_lucent_primary_dark
+                lucent -> R.drawable.bg_widget_pill_lucent_primary_light
+                dark -> R.drawable.bg_widget_pill_primary_dark
+                else -> R.drawable.bg_widget_pill_primary_light
+            },
+            secondaryPill = when {
+                lucent && dark -> R.drawable.bg_widget_pill_lucent_secondary_dark
+                lucent -> R.drawable.bg_widget_pill_lucent_secondary_light
+                dark -> R.drawable.bg_widget_pill_income_dark
+                else -> R.drawable.bg_widget_pill_income_light
+            },
             textPrimary = color(R.color.widget_text_primary),
-            subtitle = color(R.color.widget_subtitle),
+            subtitle = when {
+                lucent && dark -> 0xD0FFFFFF.toInt()
+                lucent -> 0xB8121216.toInt()
+                else -> color(R.color.widget_subtitle)
+            },
             onPrimary = color(R.color.widget_primary_btn_text),
-            secondaryText = color(R.color.widget_secondary_btn_text),
+            secondaryText = if (lucent) color(R.color.widget_text_primary) else color(R.color.widget_secondary_btn_text),
             income = color(R.color.widget_income_accent),
             ahead = color(R.color.widget_pace_ahead),
             over = color(R.color.widget_pace_over)
