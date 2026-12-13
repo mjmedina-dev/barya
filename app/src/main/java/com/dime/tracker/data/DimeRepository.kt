@@ -1,17 +1,17 @@
 package com.dime.tracker.data
 
 import android.content.Context
-import android.content.SharedPreferences
-import com.dime.tracker.model.AppFontChoice
 import com.dime.tracker.model.AppSettings
 import com.dime.tracker.model.Budget
 import com.dime.tracker.model.Category
 import com.dime.tracker.model.Debt
 import com.dime.tracker.model.DimeAnalytics
-import com.dime.tracker.model.LogSummaryMode
-import com.dime.tracker.model.NumberEntryMode
-import com.dime.tracker.model.ThemeMode
+import com.dime.tracker.model.DimeColorPalette
+import com.dime.tracker.model.RepeatCycle
 import com.dime.tracker.model.Transaction
+import com.dime.tracker.reminders.BaryaAlerts
+import com.dime.tracker.reminders.BaryaReminderScheduler
+import com.dime.tracker.widgets.BaryaWidgetUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -19,9 +19,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
+
+data class CsvImportSummary(val imported: Int, val skipped: Int, val createdCategories: Int)
 
 interface BaryaRepository {
     val categories: StateFlow<List<Category>>
@@ -41,22 +44,27 @@ interface BaryaRepository {
     fun deleteDebt(debtId: Long)
     fun clearAllData()
     fun updateSettings(transform: (AppSettings) -> AppSettings)
+
+    /** Re-inserts a transaction removed by [deleteTransaction] (Undo), keeping its id. */
+    fun restoreTransaction(tx: Transaction) = saveTransaction(tx.copy(id = 0L))
+    suspend fun buildBackupJson(): String = throw UnsupportedOperationException()
+    suspend fun restoreBackupJson(json: String): Int = throw UnsupportedOperationException()
+    suspend fun importCsv(text: String): CsvImportSummary = throw UnsupportedOperationException()
 }
 
 /**
- * 100% Off-Main-Thread SQLite WAL Repository:
- * Serializes all database reads/writes onto a single background IO dispatcher lane so
- * 120Hz UI animations and scroll frames never block on disk I/O.
+ * Off-main-thread SQLite repository. All database reads/writes are serialized onto a single
+ * background IO lane, so UI frames never block on disk I/O and writes never interleave.
  */
 class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
 
     private val appContext = context.applicationContext
-    private val db by lazy { DimeDatabase(appContext) }
-    private val prefs: SharedPreferences =
-        appContext.getSharedPreferences("dime_settings", Context.MODE_PRIVATE)
+    private val db by lazy { DimeDatabase.get(appContext) }
+    private val prefs = SettingsStore.prefs(appContext)
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val ioDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
 
     private val _categories = MutableStateFlow<List<Category>>(emptyList())
     override val categories: StateFlow<List<Category>> = _categories.asStateFlow()
@@ -70,7 +78,7 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
     private val _debts = MutableStateFlow<List<Debt>>(emptyList())
     override val debts: StateFlow<List<Debt>> = _debts.asStateFlow()
 
-    private val _settings = MutableStateFlow(loadSettings())
+    private val _settings = MutableStateFlow(SettingsStore.load(prefs))
     override val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
     init {
@@ -78,29 +86,42 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
     }
 
     override fun refreshAll() {
-        ioScope.launch {
-            reloadFromDbSync()
-        }
+        ioScope.launch { reloadFromDbSync() }
     }
 
     private fun reloadFromDbSync() {
+        db.materializeDueRecurring(LocalDate.now())
         _categories.value = db.getAllCategories()
-        val currentTx = db.getAllTransactions()
-        val dueRecurring = DimeAnalytics.findDueRecurringInstances(currentTx, LocalDate.now())
-        if (dueRecurring.isNotEmpty()) {
-            dueRecurring.forEach { db.insertTransaction(it) }
-            _transactions.value = db.getAllTransactions()
-        } else {
-            _transactions.value = currentTx
-        }
+        _transactions.value = db.getAllTransactions()
         _budgets.value = db.getAllBudgets()
         _debts.value = db.getAllDebts()
+        refreshWidgets()
+    }
+
+    private fun refreshWidgets() {
+        runCatching { BaryaWidgetUpdater.updateAllSync(appContext) }
     }
 
     override fun saveTransaction(tx: Transaction) {
         ioScope.launch {
-            if (tx.id == 0L) db.insertTransaction(tx) else db.updateTransaction(tx)
+            // Turning a generated instance into a repeating one makes it a new series root.
+            val normalized = if (tx.repeatCycle != RepeatCycle.NONE && tx.templateId != null) {
+                tx.copy(templateId = null, lastGeneratedEpochDay = null)
+            } else tx
+            if (normalized.id == 0L) db.insertTransaction(normalized) else db.updateTransaction(normalized)
+            // A new or back-dated series may already have due instances.
+            if (normalized.repeatCycle != RepeatCycle.NONE) db.materializeDueRecurring(LocalDate.now())
             _transactions.value = db.getAllTransactions()
+            runCatching {
+                BaryaAlerts.checkBudgetThresholds(
+                    context = appContext,
+                    settings = _settings.value,
+                    budgets = _budgets.value,
+                    transactions = _transactions.value,
+                    categoriesById = _categories.value.associateBy { it.id }
+                )
+            }
+            refreshWidgets()
         }
     }
 
@@ -108,6 +129,29 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
         ioScope.launch {
             db.deleteTransaction(txId)
             _transactions.value = db.getAllTransactions()
+            refreshWidgets()
+        }
+    }
+
+    override fun restoreTransaction(tx: Transaction) {
+        ioScope.launch {
+            db.inTransaction {
+                insert("transactions", null, android.content.ContentValues().apply {
+                    put("id", tx.id)
+                    put("amount", tx.amount)
+                    put("note", tx.note)
+                    put("category_id", tx.categoryId)
+                    put("type", tx.type.name)
+                    put("date_epoch_day", tx.dateEpochDay)
+                    put("created_at_millis", tx.createdAtMillis)
+                    put("repeat_cycle", tx.repeatCycle.name)
+                    if (tx.templateId != null) put("template_id", tx.templateId) else putNull("template_id")
+                    if (tx.lastGeneratedEpochDay != null) put("last_generated_epoch_day", tx.lastGeneratedEpochDay)
+                    else putNull("last_generated_epoch_day")
+                })
+            }
+            _transactions.value = db.getAllTransactions()
+            refreshWidgets()
         }
     }
 
@@ -115,32 +159,26 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
         ioScope.launch {
             val newId = db.insertCategory(category)
             _categories.value = db.getAllCategories()
+            refreshWidgets()
             if (onCreated != null) {
-                withContext(Dispatchers.Main.immediate) {
-                    onCreated(newId)
-                }
+                withContext(Dispatchers.Main.immediate) { onCreated(newId) }
             }
         }
     }
 
     override fun deleteCategory(categoryId: Long, onResult: ((Boolean) -> Unit)?) {
         ioScope.launch {
+            val isSystem = _categories.value.firstOrNull { it.id == categoryId }?.systemKey != null
             val inUse = _transactions.value.any { it.categoryId == categoryId }
-            if (inUse) {
-                if (onResult != null) {
-                    withContext(Dispatchers.Main.immediate) {
-                        onResult(false)
-                    }
-                }
-            } else {
+            val deleted = !inUse && !isSystem
+            if (deleted) {
                 db.deleteCategory(categoryId)
                 _categories.value = db.getAllCategories()
                 _budgets.value = db.getAllBudgets()
-                if (onResult != null) {
-                    withContext(Dispatchers.Main.immediate) {
-                        onResult(true)
-                    }
-                }
+                refreshWidgets()
+            }
+            if (onResult != null) {
+                withContext(Dispatchers.Main.immediate) { onResult(deleted) }
             }
         }
     }
@@ -149,6 +187,7 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
         ioScope.launch {
             db.upsertBudget(budget)
             _budgets.value = db.getAllBudgets()
+            refreshWidgets()
         }
     }
 
@@ -156,6 +195,10 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
         ioScope.launch {
             db.deleteBudget(budgetId)
             _budgets.value = db.getAllBudgets()
+            if (_settings.value.widgetBudgetId == budgetId) {
+                updateSettings { it.copy(widgetBudgetId = null) }
+            }
+            refreshWidgets()
         }
     }
 
@@ -176,63 +219,101 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
     override fun clearAllData() {
         ioScope.launch {
             db.clearAllUserData()
+            BaryaAlerts.clearAlertState(appContext)
+            _settings.update { it.copy(widgetBudgetId = null) }
+            SettingsStore.save(prefs, _settings.value)
             reloadFromDbSync()
         }
     }
 
     override fun updateSettings(transform: (AppSettings) -> AppSettings) {
-        val updated = transform(_settings.value)
-        _settings.value = updated
+        var prev: AppSettings? = null
+        val updated = _settings.updateAndGetPrev { old -> prev = old; transform(old) }
+        val before = prev ?: return
         ioScope.launch {
-            prefs.edit()
-                .putString("currency_code", updated.currencyCode)
-                .putString("theme_mode", updated.themeMode.name)
-                .putString("app_font", updated.appFont.name)
-                .putString("number_entry_mode", updated.numberEntryMode.name)
-                .putBoolean("start_week_monday", updated.startWeekOnMonday)
-                .putString("passcode", updated.passcode)
-                .putBoolean("show_cents", updated.showCents)
-                .putBoolean("show_plus_minus", updated.showPlusMinusSign)
-                .putBoolean("show_calculator", updated.showCalculator)
-                .putBoolean("income_tracking", updated.incomeTracking)
-                .putBoolean("show_upcoming", updated.showUpcomingLogs)
-                .putBoolean("show_line_graph", updated.showLogLineGraph)
-                .putBoolean("animated_charts", updated.animatedCharts)
-                .putBoolean("haptics_enabled", updated.hapticsEnabled)
-                .putString("log_summary_mode", updated.logSummaryMode.name)
-                .apply()
+            SettingsStore.save(prefs, updated)
+            if (before.reminderEnabled != updated.reminderEnabled ||
+                before.reminderRandomTime != updated.reminderRandomTime ||
+                before.reminderHour != updated.reminderHour ||
+                before.reminderMinute != updated.reminderMinute
+            ) {
+                runCatching { BaryaReminderScheduler.syncSchedule(appContext, updated) }
+            }
+            if (before.billReminders != updated.billReminders || before.debtReminders != updated.debtReminders) {
+                runCatching { BaryaReminderScheduler.syncDailyDigest(appContext, updated) }
+            }
+            refreshWidgets()
         }
     }
 
-    private fun loadSettings(): AppSettings {
-        val currency = prefs.getString("currency_code", "PHP") ?: "PHP"
-        val themeName = prefs.getString("theme_mode", ThemeMode.SYSTEM.name) ?: ThemeMode.SYSTEM.name
-        val theme = runCatching { ThemeMode.valueOf(themeName) }.getOrDefault(ThemeMode.SYSTEM)
-        val fontName = prefs.getString("app_font", AppFontChoice.ROUNDED.name) ?: AppFontChoice.ROUNDED.name
-        val font = runCatching { AppFontChoice.valueOf(fontName) }.getOrDefault(AppFontChoice.ROUNDED)
-        val entryName = prefs.getString("number_entry_mode", NumberEntryMode.DECIMAL.name)
-            ?: NumberEntryMode.DECIMAL.name
-        val entryMode = runCatching { NumberEntryMode.valueOf(entryName) }.getOrDefault(NumberEntryMode.DECIMAL)
-        val summaryName = prefs.getString("log_summary_mode", LogSummaryMode.TOTAL_SPENT.name)
-            ?: LogSummaryMode.TOTAL_SPENT.name
-        val summaryMode = runCatching { LogSummaryMode.valueOf(summaryName) }.getOrDefault(LogSummaryMode.TOTAL_SPENT)
+    private inline fun MutableStateFlow<AppSettings>.updateAndGetPrev(
+        transform: (AppSettings) -> AppSettings
+    ): AppSettings {
+        while (true) {
+            val current = value
+            val next = transform(current)
+            if (compareAndSet(current, next)) return next
+        }
+    }
 
-        return AppSettings(
-            currencyCode = currency,
-            themeMode = theme,
-            appFont = font,
-            numberEntryMode = entryMode,
-            startWeekOnMonday = prefs.getBoolean("start_week_monday", true),
-            passcode = prefs.getString("passcode", "") ?: "",
-            showCents = prefs.getBoolean("show_cents", true),
-            showPlusMinusSign = prefs.getBoolean("show_plus_minus", true),
-            showCalculator = prefs.getBoolean("show_calculator", true),
-            incomeTracking = prefs.getBoolean("income_tracking", true),
-            showUpcomingLogs = prefs.getBoolean("show_upcoming", true),
-            showLogLineGraph = prefs.getBoolean("show_line_graph", false),
-            animatedCharts = prefs.getBoolean("animated_charts", true),
-            hapticsEnabled = prefs.getBoolean("haptics_enabled", true),
-            logSummaryMode = summaryMode
+    // ------------------------------------------------------------ backup & import
+
+    override suspend fun buildBackupJson(): String = withContext(ioDispatcher) {
+        BackupCodec.encode(
+            BackupCodec.Snapshot(
+                categories = db.getAllCategories(),
+                transactions = db.getAllTransactions(),
+                budgets = db.getAllBudgets(),
+                debts = db.getAllDebts(),
+                settings = _settings.value
+            )
         )
+    }
+
+    override suspend fun restoreBackupJson(json: String): Int = withContext(ioDispatcher) {
+        val snapshot = BackupCodec.decode(json)
+        db.replaceAll(snapshot.categories, snapshot.transactions, snapshot.budgets, snapshot.debts)
+        snapshot.settings?.let { restored ->
+            _settings.update {
+                it.copy(
+                    currencyCode = restored.currencyCode,
+                    startWeekOnMonday = restored.startWeekOnMonday,
+                    showCents = restored.showCents,
+                    incomeTracking = restored.incomeTracking,
+                    widgetBudgetId = null
+                )
+            }
+            SettingsStore.save(prefs, _settings.value)
+        }
+        BaryaAlerts.clearAlertState(appContext)
+        reloadFromDbSync()
+        snapshot.transactions.size
+    }
+
+    override suspend fun importCsv(text: String): CsvImportSummary = withContext(ioDispatcher) {
+        val parsed = DimeAnalytics.parseCsvImport(text)
+        val existing = db.getAllCategories()
+        val byKey = existing.associateBy { it.name.lowercase() to it.type }.toMutableMap()
+        var created = 0
+        val txs = parsed.rows.map { row ->
+            val key = row.categoryName.lowercase() to row.type
+            val cat = byKey[key] ?: run {
+                val color = DimeColorPalette.categoryColors[(existing.size + created) % DimeColorPalette.categoryColors.size]
+                val newCat = Category(name = row.categoryName, emoji = "🏷️", colorHex = color, type = row.type)
+                val id = db.insertCategory(newCat)
+                created++
+                newCat.copy(id = id).also { byKey[key] = it }
+            }
+            Transaction(
+                amount = row.amount,
+                note = row.note,
+                categoryId = cat.id,
+                type = row.type,
+                dateEpochDay = row.date.toEpochDay()
+            )
+        }
+        db.insertTransactions(txs)
+        reloadFromDbSync()
+        CsvImportSummary(imported = txs.size, skipped = parsed.skippedLines, createdCategories = created)
     }
 }

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Sizes: 2x1 tiny · 2x2/3x2 small · 4x2 full · 4x3+ large. On Android 12+ the launcher picks the
+  layout from the responsive RemoteViews map in BaryaWidgetUpdater; older versions use the
+  reported min/max sizes. updatePeriodMillis is a 3h safety net only: data changes push
+  updates immediately and the midnight alarm handles the day rollover.
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/widget_quick_log_desc"
+    android:initialLayout="@layout/widget_loading"
+    android:previewLayout="@layout/widget_quick_log"
+    android:previewImage="@drawable/widget_preview_card"
+    android:minWidth="250dp"
+    android:minHeight="110dp"
+    android:minResizeWidth="110dp"
+    android:minResizeHeight="50dp"
+    android:maxResizeWidth="530dp"
+    android:maxResizeHeight="320dp"
+    android:resizeMode="horizontal|vertical"
+    android:targetCellWidth="4"
+    android:targetCellHeight="2"
+    android:updatePeriodMillis="10800000"
+    android:widgetCategory="home_screen" />

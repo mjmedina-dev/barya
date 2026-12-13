@@ -17,14 +17,18 @@ import com.dime.tracker.model.LogSummaryMode
 import com.dime.tracker.model.TimePeriod
 import com.dime.tracker.model.Transaction
 import com.dime.tracker.model.TransactionType
+import com.dime.tracker.data.CsvImportSummary
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.ZoneId
 
 /**
  * Intentionally unannotated with @Immutable per compose/references/performance.md line 66:
@@ -51,15 +55,41 @@ class DimeViewModel @JvmOverloads constructor(
 
     private val _selectedPeriod = MutableStateFlow(TimePeriod.MONTH)
 
+    /**
+     * "Today", re-emitted when the local date changes so budgets, days-left and "Today" labels
+     * stay correct when the app is left open past midnight. [refreshDate] is also called on
+     * resume and on time/zone changes.
+     */
+    private val _today = MutableStateFlow(LocalDate.now())
+    val today: StateFlow<LocalDate> = _today
+
+    init {
+        viewModelScope.launch {
+            while (true) {
+                val now = System.currentTimeMillis()
+                val next = DimeAnalytics.nextLocalMidnightMillis(now, ZoneId.systemDefault())
+                delay((next - now).coerceAtLeast(1_000L) + 1_000L)
+                refreshDate()
+            }
+        }
+    }
+
+    fun refreshDate() {
+        val now = LocalDate.now()
+        if (now != _today.value) {
+            _today.value = now
+            repository.refreshAll() // materializes recurring transactions for the new day
+        }
+    }
+
     val uiState: StateFlow<BaryaUiState> = combine(
         combine(repository.categories, repository.transactions, repository.budgets) { c, t, b -> Triple(c, t, b) },
-        repository.debts,
+        combine(repository.debts, _today) { d, day -> d to day },
         repository.settings,
         _selectedPeriod
-    ) { (categories, transactions, budgets), debts, settings, period ->
+    ) { (categories, transactions, budgets), (debts, today), settings, period ->
         val catMap = categories.associateBy { it.id }
         val txMap = transactions.associateBy { it.id }
-        val today = LocalDate.now()
 
         val allStatuses = budgets.map { budget ->
             DimeAnalytics.calculateBudgetStatus(
@@ -137,7 +167,7 @@ class DimeViewModel @JvmOverloads constructor(
             } else {
                 TransactionType.INCOME
             }
-            val defaultCatId = uiState.value.categories.firstOrNull { it.type == txType }?.id ?: return
+            val defaultCatId = debtCategoryId(txType) ?: return
             val labelPrefix = if (debt.direction == DebtDirection.OWED_TO_ME) "Lent to" else "Borrowed from"
             val noteSuffix = if (debt.note.isNotBlank()) " (${debt.note})" else ""
             repository.saveTransaction(
@@ -164,7 +194,7 @@ class DimeViewModel @JvmOverloads constructor(
             } else {
                 TransactionType.EXPENSE
             }
-            val defaultCatId = uiState.value.categories.firstOrNull { it.type == txType }?.id ?: return
+            val defaultCatId = debtCategoryId(txType) ?: return
             val actionText = if (debt.direction == DebtDirection.OWED_TO_ME) {
                 "Paid back by ${debt.personName}"
             } else {
@@ -181,6 +211,22 @@ class DimeViewModel @JvmOverloads constructor(
             )
         }
     }
+
+    /** Loan transfers go to the built-in "Debts & Loans" category, not the first category. */
+    private fun debtCategoryId(type: TransactionType): Long? {
+        val cats = repository.categories.value.filter { it.type == type }
+        return (cats.firstOrNull { it.systemKey == Category.SYSTEM_KEY_DEBT } ?: cats.firstOrNull())?.id
+    }
+
+    fun restoreTransaction(tx: Transaction) {
+        repository.restoreTransaction(tx)
+    }
+
+    suspend fun buildBackupJson(): String = repository.buildBackupJson()
+
+    suspend fun restoreBackupJson(json: String): Int = repository.restoreBackupJson(json)
+
+    suspend fun importCsv(text: String): CsvImportSummary = repository.importCsv(text)
 
     fun reopenDebt(debt: Debt) {
         repository.saveDebt(debt.copy(paidAmount = 0.0, isSettled = false))

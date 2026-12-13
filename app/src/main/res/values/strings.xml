@@ -10,10 +10,93 @@
     <string name="log_empty_title">No logs yet</string>
     <string name="insights_title">Insights</string>
     <string name="insights_empty_title">No insights yet</string>
-    <string name="budgets_title">Budgets</string>
     <string name="budgets_empty_title">No budgets yet</string>
-    <string name="debts_title">Debts</string>
     <string name="debts_empty_title">No debts logged yet</string>
     <string name="settings_title">Settings</string>
     <string name="barya_footer">Barya · 100% Offline, Ad-Free &amp; Private</string>
+    <string name="widget_quick_log_label">Barya Quick Log</string>
+    <string name="widget_quick_log_desc">See today\'s spending and log an Expense or Income in one tap.</string>
+    <string name="widget_insights_label">Barya Insights</string>
+    <string name="widget_insights_desc">Track monthly spending, budget pace, and top categories at a glance.</string>
+
+    <!-- Widgets -->
+    <string name="widget_spent_today">SPENT TODAY</string>
+    <string name="widget_recent">RECENT</string>
+    <string name="widget_no_transactions">No transactions yet</string>
+    <string name="widget_expense">Expense</string>
+    <string name="widget_income">Income</string>
+    <string name="widget_add_expense">Add expense</string>
+    <string name="widget_add_income">Add income</string>
+    <string name="widget_top_categories">TOP CATEGORIES</string>
+    <string name="widget_no_expenses">No expenses yet</string>
+    <string name="widget_month_insights">%1$s INSIGHTS</string>
+    <string name="widget_spent_this_month">spent this month</string>
+    <string name="widget_spent_suffix">%1$s spent</string>
+    <string name="widget_left_suffix">%1$s left</string>
+    <string name="widget_over_suffix">%1$s over</string>
+    <string name="widget_budget_safe_line">%1$s · %2$s/day · %3$dd left</string>
+    <string name="widget_budget_over_line">%1$s · %2$s of %3$s · %4$dd left</string>
+    <string name="widget_earned_net_line">Earned %1$s · Net %2$s</string>
+    <string name="widget_set_budget_hint">Tap to set a budget</string>
+    <string name="widget_hidden_amount">••••</string>
+    <string name="widget_today">Today</string>
+    <string name="widget_yesterday">Yest.</string>
+    <string name="widget_this_month">THIS MONTH</string>
+    <string name="widget_preview_note_1">Coffee</string>
+    <string name="widget_preview_note_2">Jeep fare</string>
+    <string name="budget_overall">Overall</string>
+
+    <!-- Notifications -->
+    <string name="channel_reminders_name">Budget check-ins</string>
+    <string name="channel_reminders_desc">Daily or random-time reminders to set and review your Barya budget.</string>
+    <string name="channel_alerts_name">Budget alerts</string>
+    <string name="channel_alerts_desc" formatted="false">Alerts when a budget reaches 50%, 80% or 100%.</string>
+    <string name="channel_bills_name">Bills &amp; debts</string>
+    <string name="channel_bills_desc">Reminders for upcoming bills and debt due dates.</string>
+    <string name="checkin_title">Barya Budget Check-In</string>
+    <string name="checkin_no_budget_title">Set your Barya budget</string>
+    <string name="checkin_no_budget_body">Take a few seconds to set a weekly or monthly spending limit and stay on track.</string>
+    <string name="checkin_over_body">%1$s budget is %2$s over limit (%3$s). Tap to review or adjust.</string>
+    <string name="checkin_left_body">%1$s left in %2$s (%3$s/day safe · %4$dd left). Log today\'s expenses!</string>
+    <string name="action_set_budget">Set Budget</string>
+    <string name="action_edit_budget">Edit Budget</string>
+    <string name="action_log_expense">Log Expense</string>
+    <string name="alert_budget_pct_title">%1$s budget is %2$d%% used</string>
+    <string name="alert_budget_over_title">%1$s budget exceeded</string>
+    <string name="alert_budget_left_body">%1$s left · %2$s/day for %3$d days</string>
+    <string name="alert_budget_over_body">%1$s over the limit for %2$s</string>
+    <plurals name="bills_due_title">
+        <item quantity="one">%d bill due tomorrow</item>
+        <item quantity="other">%d bills due tomorrow</item>
+    </plurals>
+    <plurals name="debts_due_title">
+        <item quantity="one">%d debt needs attention</item>
+        <item quantity="other">%d debts need attention</item>
+    </plurals>
+    <string name="debt_overdue_days">%1$dd overdue</string>
+    <string name="debt_due_today">due today</string>
+    <string name="debt_due_tomorrow">due tomorrow</string>
+    <string name="debt_owes_you">%1$s owes you %2$s</string>
+    <string name="debt_you_owe">You owe %1$s %2$s</string>
+
+    <!-- Shortcuts & tile -->
+    <string name="shortcut_add_expense_short">Add expense</string>
+    <string name="shortcut_add_expense_long">Log a new expense</string>
+    <string name="shortcut_add_income_short">Add income</string>
+    <string name="shortcut_add_income_long">Log a new income</string>
+    <string name="shortcut_insights_short">Insights</string>
+    <string name="shortcut_insights_long">Open spending insights</string>
+    <string name="tile_label">Log expense</string>
+
+    <!-- Lock -->
+    <string name="lock_enter_pin">Enter your 4-digit PIN</string>
+    <string name="lock_wrong_pin">Incorrect PIN. Try again.</string>
+    <string name="lock_locked_out">Too many attempts. Try again in %1$ds.</string>
+    <string name="lock_use_biometric">Use fingerprint or face</string>
+    <string name="biometric_title">Unlock Barya</string>
+    <string name="biometric_negative">Use PIN</string>
+
+    <!-- Snackbars -->
+    <string name="undo">Undo</string>
+    <string name="transaction_deleted">Transaction deleted</string>
 </resources>

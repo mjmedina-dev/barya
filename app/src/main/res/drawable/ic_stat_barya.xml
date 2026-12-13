@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Monochrome status-bar notification icon: Barya Peso coin emblem -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M12,2C6.48,2 2,6.48 2,12C2,17.52 6.48,22 12,22C17.52,22 22,17.52 22,12C22,6.48 17.52,2 12,2ZM12,4C16.42,4 20,7.58 20,12C20,16.42 16.42,20 12,20C7.58,20 4,16.42 4,12C4,7.58 7.58,4 12,4ZM8.5,6.8V8.2H7.2V9.4H8.5V10.4H7.2V11.6H8.5V17.2H10.3V13.4H12.7C15.1,13.4 16.8,11.9 16.8,9.9C16.8,9.7 16.78,9.55 16.75,9.4H17.8V8.2H16.3C15.65,7.3 14.35,6.8 12.7,6.8H8.5ZM10.3,8.3H12.6C13.55,8.3 14.25,8.55 14.62,9.0H10.3V8.3ZM10.3,10.2H14.95C14.98,10.3 15.0,10.4 15.0,10.5C15.0,11.35 14.1,11.95 12.6,11.95H10.3V10.2Z" />
+</vector>

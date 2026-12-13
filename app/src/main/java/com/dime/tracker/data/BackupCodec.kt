@@ -1,0 +1,143 @@
+package com.dime.tracker.data
+
+import com.dime.tracker.model.AppSettings
+import com.dime.tracker.model.Budget
+import com.dime.tracker.model.BudgetCycleAnchor
+import com.dime.tracker.model.BudgetPeriod
+import com.dime.tracker.model.Category
+import com.dime.tracker.model.Debt
+import com.dime.tracker.model.DebtDirection
+import com.dime.tracker.model.RepeatCycle
+import com.dime.tracker.model.Transaction
+import com.dime.tracker.model.TransactionType
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Full-fidelity JSON backup (format v1). Contains every table plus display settings.
+ * Security settings (PIN, biometric) are intentionally NOT included.
+ */
+object BackupCodec {
+    private const val FORMAT = "barya-backup"
+    private const val VERSION = 1
+
+    data class Snapshot(
+        val categories: List<Category>,
+        val transactions: List<Transaction>,
+        val budgets: List<Budget>,
+        val debts: List<Debt>,
+        val settings: AppSettings?
+    )
+
+    fun encode(snapshot: Snapshot, exportedAtMillis: Long = System.currentTimeMillis()): String {
+        val root = JSONObject()
+            .put("format", FORMAT)
+            .put("version", VERSION)
+            .put("exportedAt", exportedAtMillis)
+            .put("categories", JSONArray().apply {
+                snapshot.categories.forEach { c ->
+                    put(JSONObject()
+                        .put("id", c.id).put("name", c.name).put("emoji", c.emoji)
+                        .put("colorHex", c.colorHex).put("type", c.type.name)
+                        .put("isDefault", c.isDefault).putOpt("systemKey", c.systemKey))
+                }
+            })
+            .put("transactions", JSONArray().apply {
+                snapshot.transactions.forEach { t ->
+                    put(JSONObject()
+                        .put("id", t.id).put("amount", t.amount).put("note", t.note)
+                        .put("categoryId", t.categoryId).put("type", t.type.name)
+                        .put("date", t.dateEpochDay).put("createdAt", t.createdAtMillis)
+                        .put("repeat", t.repeatCycle.name)
+                        .putOpt("templateId", t.templateId)
+                        .putOpt("lastGenerated", t.lastGeneratedEpochDay))
+                }
+            })
+            .put("budgets", JSONArray().apply {
+                snapshot.budgets.forEach { b ->
+                    put(JSONObject()
+                        .put("id", b.id).putOpt("categoryId", b.categoryId)
+                        .put("limit", b.limitAmount).put("period", b.period.name)
+                        .put("anchor", b.cycleAnchor.name).putOpt("cycleDay", b.cycleDay))
+                }
+            })
+            .put("debts", JSONArray().apply {
+                snapshot.debts.forEach { d ->
+                    put(JSONObject()
+                        .put("id", d.id).put("person", d.personName).put("note", d.note)
+                        .put("emoji", d.emoji).put("colorHex", d.colorHex)
+                        .put("total", d.totalAmount).put("paid", d.paidAmount)
+                        .put("direction", d.direction.name).put("created", d.createdEpochDay)
+                        .putOpt("due", d.dueEpochDay).put("settled", d.isSettled))
+                }
+            })
+        snapshot.settings?.let { s ->
+            root.put("settings", JSONObject()
+                .put("currencyCode", s.currencyCode)
+                .put("startWeekOnMonday", s.startWeekOnMonday)
+                .put("showCents", s.showCents)
+                .put("incomeTracking", s.incomeTracking))
+        }
+        return root.toString(2)
+    }
+
+    /** @throws IllegalArgumentException when the text is not a Barya backup. */
+    fun decode(text: String): Snapshot {
+        val root = runCatching { JSONObject(text) }.getOrElse {
+            throw IllegalArgumentException("Not a valid backup file")
+        }
+        require(root.optString("format") == FORMAT) { "Not a Barya backup file" }
+        require(root.optInt("version") in 1..VERSION) { "Backup was made by a newer Barya version" }
+
+        fun JSONObject.optLongOrNull(key: String): Long? = if (has(key) && !isNull(key)) getLong(key) else null
+        fun JSONObject.optIntOrNull(key: String): Int? = if (has(key) && !isNull(key)) getInt(key) else null
+        fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
+
+        val categories = root.optJSONArray("categories")?.objects().orEmpty().map { o ->
+            Category(
+                id = o.getLong("id"), name = o.getString("name"), emoji = o.getString("emoji"),
+                colorHex = o.getLong("colorHex"), type = TransactionType.valueOf(o.getString("type")),
+                isDefault = o.optBoolean("isDefault"),
+                systemKey = if (o.has("systemKey") && !o.isNull("systemKey")) o.getString("systemKey") else null
+            )
+        }
+        val transactions = root.optJSONArray("transactions")?.objects().orEmpty().map { o ->
+            Transaction(
+                id = o.getLong("id"), amount = o.getDouble("amount"), note = o.optString("note"),
+                categoryId = o.getLong("categoryId"), type = TransactionType.valueOf(o.getString("type")),
+                dateEpochDay = o.getLong("date"), createdAtMillis = o.optLong("createdAt"),
+                repeatCycle = runCatching { RepeatCycle.valueOf(o.optString("repeat")) }.getOrDefault(RepeatCycle.NONE),
+                templateId = o.optLongOrNull("templateId"),
+                lastGeneratedEpochDay = o.optLongOrNull("lastGenerated")
+            )
+        }
+        val budgets = root.optJSONArray("budgets")?.objects().orEmpty().map { o ->
+            Budget(
+                id = o.getLong("id"), categoryId = o.optLongOrNull("categoryId"),
+                limitAmount = o.getDouble("limit"),
+                period = runCatching { BudgetPeriod.valueOf(o.optString("period")) }.getOrDefault(BudgetPeriod.MONTHLY),
+                cycleAnchor = runCatching { BudgetCycleAnchor.valueOf(o.optString("anchor")) }.getOrDefault(BudgetCycleAnchor.STARTS_ON),
+                cycleDay = o.optIntOrNull("cycleDay")
+            )
+        }
+        val debts = root.optJSONArray("debts")?.objects().orEmpty().map { o ->
+            Debt(
+                id = o.getLong("id"), personName = o.getString("person"), note = o.optString("note"),
+                emoji = o.optString("emoji", "🤝"), colorHex = o.optLong("colorHex", 0xFF279AF4L),
+                totalAmount = o.getDouble("total"), paidAmount = o.optDouble("paid", 0.0),
+                direction = runCatching { DebtDirection.valueOf(o.optString("direction")) }.getOrDefault(DebtDirection.OWED_TO_ME),
+                createdEpochDay = o.getLong("created"), dueEpochDay = o.optLongOrNull("due"),
+                isSettled = o.optBoolean("settled")
+            )
+        }
+        val settings = root.optJSONObject("settings")?.let { s ->
+            AppSettings(
+                currencyCode = s.optString("currencyCode", "PHP"),
+                startWeekOnMonday = s.optBoolean("startWeekOnMonday", true),
+                showCents = s.optBoolean("showCents", true),
+                incomeTracking = s.optBoolean("incomeTracking", true)
+            )
+        }
+        return Snapshot(categories, transactions, budgets, debts, settings)
+    }
+}

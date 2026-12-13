@@ -41,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,6 +80,7 @@ private val SHEET_DATE_FMT = DateTimeFormatter.ofPattern("EEE, d MMM", Locale.US
 @Composable
 fun AddTransactionSheet(
     editingTransaction: Transaction?,
+    initialType: TransactionType = TransactionType.EXPENSE,
     allTransactions: List<Transaction>,
     categories: List<Category>,
     settings: AppSettings,
@@ -91,17 +93,17 @@ fun AddTransactionSheet(
     val currency = settings.currency
     val isCentsShift = settings.numberEntryMode == NumberEntryMode.CENTS_SHIFT && currency.defaultDecimals > 0
 
-    var type by remember(editingTransaction) {
-        mutableStateOf(editingTransaction?.type ?: TransactionType.EXPENSE)
+    var type by rememberSaveable(editingTransaction?.id, initialType) {
+        mutableStateOf(editingTransaction?.type ?: initialType)
     }
 
-    var centsBuffer by remember(editingTransaction) {
+    var centsBuffer by rememberSaveable(editingTransaction?.id) {
         mutableLongStateOf(
             editingTransaction?.let { kotlin.math.round(it.amount * 100.0).toLong() } ?: 0L
         )
     }
 
-    var expression by remember(editingTransaction) {
+    var expression by rememberSaveable(editingTransaction?.id) {
         mutableStateOf(
             editingTransaction?.let { tx ->
                 if (tx.amount % 1.0 == 0.0) tx.amount.toLong().toString()
@@ -109,13 +111,13 @@ fun AddTransactionSheet(
             } ?: ""
         )
     }
-    var note by remember(editingTransaction) {
+    var note by rememberSaveable(editingTransaction?.id) {
         mutableStateOf(editingTransaction?.note ?: "")
     }
-    var dateEpochDay by remember(editingTransaction) {
+    var dateEpochDay by rememberSaveable(editingTransaction?.id) {
         mutableLongStateOf(editingTransaction?.dateEpochDay ?: LocalDate.now().toEpochDay())
     }
-    var repeatCycle by remember(editingTransaction) {
+    var repeatCycle by rememberSaveable(editingTransaction?.id) {
         mutableStateOf(editingTransaction?.repeatCycle ?: RepeatCycle.NONE)
     }
     var showOperatorRow by remember { mutableStateOf(false) }
@@ -125,7 +127,7 @@ fun AddTransactionSheet(
         categories.filter { it.type == type }
     }
 
-    var selectedCategoryId by remember(editingTransaction, type) {
+    var selectedCategoryId by rememberSaveable(editingTransaction?.id, type) {
         val initialId = editingTransaction?.takeIf { it.type == type }?.categoryId
             ?: filteredCategories.firstOrNull()?.id
             ?: 0L
@@ -680,7 +682,12 @@ fun AddTransactionSheet(
                                 dateEpochDay = dateEpochDay,
                                 createdAtMillis = editingTransaction?.createdAtMillis ?: System.currentTimeMillis(),
                                 repeatCycle = repeatCycle,
-                                templateId = editingTransaction?.templateId
+                                templateId = editingTransaction?.templateId,
+                                lastGeneratedEpochDay = if (
+                                    editingTransaction != null &&
+                                    editingTransaction.dateEpochDay == dateEpochDay &&
+                                    editingTransaction.repeatCycle == repeatCycle
+                                ) editingTransaction.lastGeneratedEpochDay else null
                             )
                         )
                         onDismiss()
@@ -731,7 +738,7 @@ fun AddTransactionSheet(
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) {
-                    Text("Cancel", color = BaryaTheme.colors.subtitleText)
+                    Text("Cancel", color = BaryaTheme.colors.primaryText)
                 }
             }
         )

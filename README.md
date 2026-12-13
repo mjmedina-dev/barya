@@ -32,7 +32,7 @@
 - **Interactive Donut Breakdown**: Tap any ring slice or category card to inspect exact category totals, percentages, and top transactions.
 
 ### 3. Budgets & Two-Way Debt Tracker (`Plan`)
-- **Overall & Category Budgets**: Weekly or Monthly limits with elapsed-time pace tick marks, over-budget badges, and live **safe-to-spend per day** calculations.
+- **Overall & Category Budgets**: Weekly or Monthly limits with custom **Starts on / Ends on** cycle boundaries (choose any day of the month `1`–`31` with automatic short-month clamping, or any day of the week `Mon`–`Sun`), elapsed-time pace tick marks, over-budget badges, and live **safe-to-spend per day** calculations.
 - **Two-Way Debt Tracker (`They Owe Me` & `I Owe`)**:
   - Track both **other people's debt** (*They Owe Me*) and **your own debt** (*I Owe*) with an instant **Net Debt Position** summary card.
   - Filter by `Active`, `They Owe Me`, `I Owe`, or `Settled`, with 1-tap quick chips for recurring contacts and optional due dates with overdue alerts.
@@ -40,7 +40,9 @@
   - Optional **"Also log in Transactions"** switch to automatically mirror loans and repayments into your expense/income ledger.
 
 ### 4. Clean Settings, Customization & Privacy
-- **Structured Hierarchy**: Clean 3-section root (`General`, `Appearance & Feel`, `Privacy & Data`) with dedicated drill-down sub-pages for `Categories`, `Ledger & Input`, and `Display & Feedback`.
+- **Structured Hierarchy**: Clean 4-section root (`General`, `Appearance & Feel`, `Reminders`, `Privacy & Data`) with dedicated drill-down sub-pages for `Categories`, `Ledger & Input`, and `Display & Feedback`.
+- **Budget Reminder Notifications**: Daily check-in notification at a chosen time or a **random time each day** (9:00 AM–8:59 PM), with quick actions to set a budget or log an expense.
+- **Two Home-Screen Widgets**: **Quick Log** (today's spending + 1-tap Expense/Income) and **Insights** (monthly spend, budget pace bar, and top categories).
 - **Multi-Currency**: `PHP (₱)`, `USD ($)`, `EUR (€)`, `GBP (£)`, `JPY (¥)`, `SGD (S$)`, `AUD (A$)`, and `KRW (₩)`.
 - **Themes & Typography**: Light (`#FFFFFF` / `#F6F6F6`), OLED-Black Dark (`#000000` / `#2C2C2E`), or System theme; bundled **Rounded (`Allo`)**, **Atkinson Hyperlegible**, or **System Sans** fonts.
 - **Security & Portability**: Optional 4-digit **App Lock (PIN)** and 1-tap **CSV Export**.
@@ -76,6 +78,13 @@ app/src/main/
 │   │   └── DimeRepository.kt         # Off-main-thread repository implementation
 │   ├── model/
 │   │   └── Models.kt                 # Immutable domain models, 24-color palette & pure analytics engine
+│   ├── reminders/
+│   │   ├── BaryaReminderScheduler.kt # Daily/random budget-check notification & alarm scheduling
+│   │   └── BaryaReminderReceiver.kt  # Alarm, boot & time-change receiver
+│   ├── widgets/
+│   │   ├── BaryaWidgetUpdater.kt     # Shared RemoteViews renderer for both widgets
+│   │   ├── QuickLogWidgetProvider.kt # Quick Log widget (today's spend + 1-tap log)
+│   │   └── InsightsWidgetProvider.kt # Insights widget (budget pace + top categories)
 │   └── ui/
 │       ├── components/
 │       │   └── CommonComponents.kt   # Charts, number pad, budget meters & draw-phase press modifiers
@@ -84,7 +93,7 @@ app/src/main/
 │       │   ├── AddTransactionSheet.kt# Custom modal keypad, inline calculator & category creation
 │       │   ├── InsightsScreen.kt     # Trend bar chart, interactive donut chart & floating period stepper
 │       │   ├── BudgetsScreen.kt      # Plan tab: Overall/Category Budgets + Two-Way Debts tracker
-│       │   └── SettingsScreen.kt     # 3-section Settings root + Categories / Ledger / Display sub-pages
+│       │   └── SettingsScreen.kt     # 4-section Settings root + Categories / Ledger / Display sub-pages
 │       └── theme/
 │           └── Theme.kt              # Light & OLED-Black color tokens, typography & reduced-motion support
 └── res/

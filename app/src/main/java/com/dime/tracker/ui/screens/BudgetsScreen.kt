@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -65,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import com.dime.tracker.R
 import com.dime.tracker.model.AppSettings
 import com.dime.tracker.model.Budget
+import com.dime.tracker.model.BudgetCycleAnchor
 import com.dime.tracker.model.BudgetPeriod
 import com.dime.tracker.model.BudgetStatus
 import com.dime.tracker.model.Category
@@ -83,12 +87,17 @@ import com.dime.tracker.ui.components.DimeEmptyState
 import com.dime.tracker.ui.components.DimeGlassCircleButton
 import com.dime.tracker.ui.components.DimeInsightsCard
 import com.dime.tracker.ui.theme.BaryaTheme
+import android.widget.Toast
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle as JavaTextStyle
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.max
 
 private enum class PlanSection(val label: String) {
     BUDGETS("Budgets"),
@@ -119,6 +128,7 @@ fun BudgetsScreen(
     onRecordDebtPayment: (Debt, Double, Boolean) -> Unit,
     onReopenDebt: (Debt) -> Unit,
     onDeleteDebt: (Long) -> Unit,
+    openNewBudgetSignal: Int = 0,
     modifier: Modifier = Modifier
 ) {
     var activeSection by rememberSaveable { mutableStateOf(PlanSection.BUDGETS) }
@@ -136,6 +146,11 @@ fun BudgetsScreen(
     val currency = settings.currency
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val todayEpoch = remember { LocalDate.now().toEpochDay() }
+    val context = LocalContext.current
+
+    val allBudgets = remember(overallBudgetStatus, categoryBudgetStatuses) {
+        listOfNotNull(overallBudgetStatus?.budget) + categoryBudgetStatuses.map { it.budget }
+    }
 
     val tileRows = remember(categoryBudgetStatuses) {
         categoryBudgetStatuses.chunked(2)
@@ -163,14 +178,37 @@ fun BudgetsScreen(
             null
         } else {
             expenseCategories.firstOrNull { it.id !in existingCatIds }?.id
-                ?: expenseCategories.firstOrNull()?.id
         }
+        if (overallBudgetStatus != null && defaultCatId == null) {
+            Toast.makeText(
+                context,
+                "Every category already has a budget. Edit one instead.",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        val inherited = overallBudgetStatus?.budget
         editingBudget = Budget(
             categoryId = defaultCatId,
-            limitAmount = if (defaultCatId == null) 20000.0 else 5000.0,
-            period = BudgetPeriod.MONTHLY
+            limitAmount = 0.0,
+            period = inherited?.period ?: BudgetPeriod.MONTHLY,
+            cycleAnchor = inherited?.cycleAnchor ?: BudgetCycleAnchor.STARTS_ON,
+            cycleDay = inherited?.cycleDay
         )
         showBudgetDialog = true
+    }
+
+    LaunchedEffect(openNewBudgetSignal) {
+        if (openNewBudgetSignal > 0) {
+            activeSection = PlanSection.BUDGETS
+            val existing = overallBudgetStatus?.budget
+            if (existing != null) {
+                editingBudget = existing
+                showBudgetDialog = true
+            } else {
+                openNewBudget()
+            }
+        }
     }
 
     fun openNewDebt(defaultDirection: DebtDirection = DebtDirection.OWED_TO_ME) {
@@ -302,7 +340,9 @@ fun BudgetsScreen(
         BudgetEditorDialog(
             initial = editingBudget!!,
             expenseCategories = expenseCategories,
+            existingBudgets = allBudgets,
             currencySymbol = currency.symbol,
+            startWeekOnMonday = settings.startWeekOnMonday,
             onDismiss = { showBudgetDialog = false },
             onSave = { updated ->
                 onSaveBudget(updated)
@@ -428,7 +468,7 @@ private fun BudgetsContent(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = "${overallBudgetStatus.daysRemainingInPeriod}d left · ${overallBudgetStatus.budget.period.label}",
+                                text = "${overallBudgetStatus.cycleRangeLabel} · ${overallBudgetStatus.daysRemainingInPeriod}d left",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = BaryaTheme.colors.subtitleText
                             )
@@ -1309,7 +1349,7 @@ private fun DebtEditorDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = colors.subtitleText)
+                Text("Cancel", color = colors.primaryText)
             }
         }
     )
@@ -1486,7 +1526,7 @@ private fun RecordDebtPaymentDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = colors.subtitleText)
+                Text("Cancel", color = colors.primaryText)
             }
         }
     )
@@ -1560,13 +1600,23 @@ private fun BudgetCategoryTile(
             overflow = TextOverflow.Ellipsis
         )
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         DimeBudgetMeter(
             progressRatio = status.progressRatio,
             fillColor = meterColor,
             elapsedRatio = status.elapsedPeriodRatio,
             height = 14.dp
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Text(
+            text = "${status.cycleRangeLabel} · ${status.daysRemainingInPeriod}d left",
+            style = MaterialTheme.typography.labelMedium,
+            color = BaryaTheme.colors.subtitleText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -1593,38 +1643,125 @@ private fun BudgetOverBadge() {
 private fun BudgetEditorDialog(
     initial: Budget,
     expenseCategories: List<Category>,
+    existingBudgets: List<Budget>,
     currencySymbol: String,
+    startWeekOnMonday: Boolean,
     onDismiss: () -> Unit,
     onSave: (Budget) -> Unit,
     onDelete: (() -> Unit)?
 ) {
+    val colors = BaryaTheme.colors
     var selectedCategoryId by remember(initial) { mutableStateOf(initial.categoryId) }
     var period by remember(initial) { mutableStateOf(initial.period) }
+    var cycleAnchor by remember(initial) { mutableStateOf(initial.cycleAnchor) }
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    val takenCategoryIds = remember(existingBudgets, initial.id) {
+        existingBudgets
+            .filter { it.id != initial.id }
+            .mapNotNull { it.categoryId }
+            .toSet()
+    }
+    val hasOverallBudget = remember(existingBudgets, initial.id) {
+        existingBudgets.any { it.id != initial.id && it.categoryId == null }
+    }
+    val categoryConflict = (selectedCategoryId == null && hasOverallBudget) ||
+        (selectedCategoryId != null && selectedCategoryId in takenCategoryIds)
+    var takenCategoryHint by remember { mutableStateOf(false) }
+
+    val defaultWeeklyStart = if (startWeekOnMonday) DayOfWeek.MONDAY.value else DayOfWeek.SUNDAY.value
+    val defaultWeeklyEnd = if (startWeekOnMonday) DayOfWeek.SUNDAY.value else DayOfWeek.SATURDAY.value
+
+    var weeklyDay by remember(initial, startWeekOnMonday) {
+        val initWeek = if (initial.period == BudgetPeriod.WEEKLY && initial.cycleDay != null) {
+            initial.cycleDay.coerceIn(1, 7)
+        } else if (initial.cycleAnchor == BudgetCycleAnchor.ENDS_ON) {
+            defaultWeeklyEnd
+        } else {
+            defaultWeeklyStart
+        }
+        mutableStateOf(initWeek)
+    }
+
+    var monthlyDay by remember(initial) {
+        val initMonth = if (initial.period == BudgetPeriod.MONTHLY && initial.cycleDay != null) {
+            initial.cycleDay.coerceIn(1, 31)
+        } else if (initial.cycleAnchor == BudgetCycleAnchor.ENDS_ON) {
+            31
+        } else {
+            1
+        }
+        mutableStateOf(initMonth)
+    }
+
     var amountText by remember(initial) {
         mutableStateOf(
-            if (initial.limitAmount % 1.0 == 0.0) initial.limitAmount.toLong().toString()
-            else initial.limitAmount.toString()
+            if (initial.id == 0L) {
+                ""
+            } else if (initial.limitAmount % 1.0 == 0.0) {
+                initial.limitAmount.toLong().toString()
+            } else {
+                initial.limitAmount.toString()
+            }
         )
     }
 
-    val parsedAmount = amountText.toDoubleOrNull() ?: 0.0
+    val activeCycleDay = if (period == BudgetPeriod.WEEKLY) weeklyDay else monthlyDay
+    val today = remember { LocalDate.now() }
+    val previewCycle = remember(period, cycleAnchor, activeCycleDay, today, startWeekOnMonday) {
+        DimeAnalytics.budgetCycleRange(
+            period = period,
+            cycleAnchor = cycleAnchor,
+            cycleDay = activeCycleDay,
+            referenceDate = today,
+            startWeekOnMonday = startWeekOnMonday
+        )
+    }
+    val previewRangeLabel = remember(previewCycle) {
+        DimeAnalytics.formatCycleRange(previewCycle.first, previewCycle.second)
+    }
+    val previewDaysLeft = remember(previewCycle, today) {
+        max(1, ChronoUnit.DAYS.between(today, previewCycle.second).toInt() + 1)
+    }
+
+    val orderedWeekdays = remember(startWeekOnMonday) {
+        if (startWeekOnMonday) {
+            DayOfWeek.entries
+        } else {
+            listOf(
+                DayOfWeek.SUNDAY,
+                DayOfWeek.MONDAY,
+                DayOfWeek.TUESDAY,
+                DayOfWeek.WEDNESDAY,
+                DayOfWeek.THURSDAY,
+                DayOfWeek.FRIDAY,
+                DayOfWeek.SATURDAY
+            )
+        }
+    }
+
+    val parsedAmount = amountText.replace(',', '.').toDoubleOrNull() ?: 0.0
+    val canSave = parsedAmount > 0.0 && !categoryConflict
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = BaryaTheme.colors.primaryBackground,
+        containerColor = colors.primaryBackground,
         shape = MaterialTheme.shapes.large,
         title = {
             Text(
                 text = if (initial.id == 0L) "New Budget" else "Edit Budget",
-                color = BaryaTheme.colors.primaryText
+                color = colors.primaryText
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Text(
                     text = "Category",
                     style = MaterialTheme.typography.labelLarge,
-                    color = BaryaTheme.colors.subtitleText
+                    color = colors.subtitleText
                 )
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -1633,21 +1770,59 @@ private fun BudgetEditorDialog(
                     DimeChoicePill(
                         label = "Overall",
                         isSelected = selectedCategoryId == null,
-                        onClick = { selectedCategoryId = null }
+                        onClick = {
+                            if (hasOverallBudget) takenCategoryHint = true else selectedCategoryId = null
+                        }
                     )
                     expenseCategories.filter { it.type == TransactionType.EXPENSE }.forEach { cat ->
                         DimeChoicePill(
                             label = "${cat.emoji} ${cat.name}",
                             isSelected = selectedCategoryId == cat.id,
-                            onClick = { selectedCategoryId = cat.id }
+                            onClick = {
+                                if (cat.id in takenCategoryIds) {
+                                    takenCategoryHint = true
+                                } else {
+                                    selectedCategoryId = cat.id
+                                }
+                            }
                         )
                     }
                 }
+                if (categoryConflict || takenCategoryHint) {
+                    Text(
+                        text = "A budget already exists for that selection. Edit it instead.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.alertRed
+                    )
+                }
+
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { next ->
+                        if (next.isEmpty() || next.matches(Regex("^\\d*[.,]?\\d{0,2}$"))) {
+                            amountText = next
+                        }
+                    },
+                    label = { Text("Budget Limit ($currencySymbol)") },
+                    placeholder = { Text("0") },
+                    singleLine = true,
+                    isError = amountText.isNotEmpty() && parsedAmount <= 0.0,
+                    supportingText = {
+                        if (amountText.isEmpty()) {
+                            Text("Enter your spending limit")
+                        } else if (parsedAmount <= 0.0) {
+                            Text("Enter an amount greater than 0", color = colors.alertRed)
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 Text(
                     text = "Time Frame",
                     style = MaterialTheme.typography.labelLarge,
-                    color = BaryaTheme.colors.subtitleText
+                    color = colors.subtitleText
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     BudgetPeriod.entries.forEach { p ->
@@ -1659,26 +1834,227 @@ private fun BudgetEditorDialog(
                     }
                 }
 
-                OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { next ->
-                        if (next.isEmpty() || next.matches(Regex("^\\d*\\.?\\d{0,2}$"))) {
-                            amountText = next
-                        }
-                    },
-                    label = { Text("Budget Limit ($currencySymbol)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    shape = MaterialTheme.shapes.medium,
+                // Custom Start / End Day Controls
+                Surface(
+                    shape = CircleShape,
+                    color = colors.secondaryBackground,
                     modifier = Modifier.fillMaxWidth()
-                )
+                ) {
+                    Row(modifier = Modifier.padding(4.dp)) {
+                        BudgetCycleAnchor.entries.forEach { candidate ->
+                            val selected = cycleAnchor == candidate
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(CircleShape)
+                                    .background(if (selected) colors.primaryBackground else Color.Transparent)
+                                    .clickable { cycleAnchor = candidate }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = candidate.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) colors.primaryText else colors.subtitleText
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (cycleAnchor != initial.cycleAnchor) {
+                    Text(
+                        text = "Switching between Starts on and Ends on changes which dates count toward this budget.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.subtitleText
+                    )
+                }
+
+                if (period == BudgetPeriod.WEEKLY) {
+                    val chosenDow = DayOfWeek.of(weeklyDay.coerceIn(1, 7))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Day of Week",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.subtitleText
+                        )
+                        Text(
+                            text = "${cycleAnchor.label} ${chosenDow.getDisplayName(JavaTextStyle.FULL, Locale.US)}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.primaryText
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        orderedWeekdays.forEach { dow ->
+                            val isSelected = weeklyDay == dow.value
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .aspectRatio(1f)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isSelected) colors.darkBackground
+                                        else colors.secondaryBackground
+                                    )
+                                    .clickable { weeklyDay = dow.value },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = dow.getDisplayName(JavaTextStyle.SHORT, Locale.US).take(3),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) colors.lightIcon else colors.primaryText
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Day of Month",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.subtitleText
+                        )
+                        Text(
+                            text = "${cycleAnchor.label} the ${DimeAnalytics.formatOrdinalDay(monthlyDay)}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.primaryText
+                        )
+                    }
+
+                    // 1:1 Dime 7-column numeric day grid extended to 1..31
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = colors.secondaryBackground,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            for (rowIdx in 0 until 5) {
+                                Row(modifier = Modifier.fillMaxWidth()) {
+                                    for (colIdx in 1..7) {
+                                        val dayNum = rowIdx * 7 + colIdx
+                                        if (dayNum <= 31) {
+                                            val isSelected = monthlyDay == dayNum
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(44.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            if (isSelected) colors.darkBackground
+                                                            else Color.Transparent
+                                                        )
+                                                        .clickable { monthlyDay = dayNum },
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = dayNum.toString(),
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                        color = if (isSelected) colors.lightIcon else colors.primaryText
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            Spacer(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(44.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (monthlyDay >= 29) {
+                        Text(
+                            text = "In shorter months, automatically adjusts to the last day of the month.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.subtitleText
+                        )
+                    }
+                }
+
+                // Live Active Cycle Preview Banner
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = colors.secondaryBackground,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_calendar),
+                            contentDescription = null,
+                            tint = colors.primaryText,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Active cycle: $previewRangeLabel ($previewDaysLeft days left)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.primaryText
+                        )
+                    }
+                }
 
                 if (onDelete != null) {
-                    TextButton(
-                        onClick = onDelete,
-                        modifier = Modifier.align(Alignment.Start)
-                    ) {
-                        Text("Delete Budget", color = BaryaTheme.colors.alertRed)
+                    if (!confirmDelete) {
+                        TextButton(
+                            onClick = { confirmDelete = true },
+                            modifier = Modifier.align(Alignment.Start)
+                        ) {
+                            Text("Delete Budget", color = colors.alertRed)
+                        }
+                    } else {
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = colors.secondaryBackground,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    text = "Delete this budget? This can't be undone.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.primaryText
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(onClick = { confirmDelete = false }) {
+                                        Text("Keep", color = colors.subtitleText)
+                                    }
+                                    TextButton(onClick = onDelete) {
+                                        Text("Delete", color = colors.alertRed)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1686,15 +2062,17 @@ private fun BudgetEditorDialog(
         confirmButton = {
             Surface(
                 shape = CircleShape,
-                color = if (parsedAmount > 0.0) BaryaTheme.colors.darkBackground else BaryaTheme.colors.secondaryBackground,
+                color = if (canSave) colors.darkBackground else colors.secondaryBackground,
                 modifier = Modifier
                     .clip(CircleShape)
-                    .clickable(enabled = parsedAmount > 0.0) {
+                    .clickable(enabled = canSave) {
                         onSave(
                             initial.copy(
                                 categoryId = selectedCategoryId,
                                 limitAmount = parsedAmount,
-                                period = period
+                                period = period,
+                                cycleAnchor = cycleAnchor,
+                                cycleDay = activeCycleDay
                             )
                         )
                     }
@@ -1702,14 +2080,14 @@ private fun BudgetEditorDialog(
                 Text(
                     text = "Save",
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (parsedAmount > 0.0) BaryaTheme.colors.lightIcon else BaryaTheme.colors.subtitleText,
+                    color = if (canSave) colors.lightIcon else colors.subtitleText,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                 )
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = BaryaTheme.colors.subtitleText)
+                Text("Cancel", color = colors.primaryText)
             }
         }
     )

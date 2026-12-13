@@ -4,9 +4,11 @@ import androidx.compose.runtime.Immutable
 import java.math.RoundingMode
 import java.text.NumberFormat
 import java.time.DayOfWeek
+import java.time.Instant
 import java.time.LocalDate
 import java.time.Month
 import java.time.YearMonth
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.time.temporal.ChronoUnit
@@ -57,6 +59,27 @@ enum class BudgetPeriod(val label: String) {
     MONTHLY("Monthly")
 }
 
+enum class BudgetCycleAnchor(val label: String) {
+    STARTS_ON("Starts on"),
+    ENDS_ON("Ends on")
+}
+
+enum class LaunchShortcutAction {
+    OPEN_LOG,
+    OPEN_INSIGHTS,
+    OPEN_BUDGETS,
+    NEW_BUDGET,
+    ADD_EXPENSE,
+    ADD_INCOME;
+
+    companion object {
+        const val EXTRA_KEY = "com.dime.tracker.EXTRA_SHORTCUT_ACTION"
+
+        fun fromNameOrNull(value: String?): LaunchShortcutAction? =
+            entries.firstOrNull { it.name == value }
+    }
+}
+
 enum class ThemeMode(val label: String) {
     SYSTEM("System"),
     LIGHT("Light"),
@@ -97,8 +120,14 @@ data class Category(
     val emoji: String,
     val colorHex: Long,
     val type: TransactionType,
-    val isDefault: Boolean = false
-)
+    val isDefault: Boolean = false,
+    /** Non-null for built-in categories the app relies on (e.g. [SYSTEM_KEY_DEBT]). */
+    val systemKey: String? = null
+) {
+    companion object {
+        const val SYSTEM_KEY_DEBT = "DEBT"
+    }
+}
 
 @Immutable
 data class Transaction(
@@ -110,7 +139,12 @@ data class Transaction(
     val dateEpochDay: Long,
     val createdAtMillis: Long = System.currentTimeMillis(),
     val repeatCycle: RepeatCycle = RepeatCycle.NONE,
-    val templateId: Long? = null
+    val templateId: Long? = null,
+    /**
+     * Recurring roots only: the last day up to which instances were generated. Generation
+     * resumes strictly after this day, so deleted instances are not resurrected.
+     */
+    val lastGeneratedEpochDay: Long? = null
 ) {
     val localDate: LocalDate
         get() = LocalDate.ofEpochDay(dateEpochDay)
@@ -121,7 +155,9 @@ data class Budget(
     val id: Long = 0L,
     val categoryId: Long?,
     val limitAmount: Double,
-    val period: BudgetPeriod = BudgetPeriod.MONTHLY
+    val period: BudgetPeriod = BudgetPeriod.MONTHLY,
+    val cycleAnchor: BudgetCycleAnchor = BudgetCycleAnchor.STARTS_ON,
+    val cycleDay: Int? = null
 )
 
 @Immutable
@@ -168,7 +204,17 @@ data class AppSettings(
     val appFont: AppFontChoice = AppFontChoice.ROUNDED,
     val numberEntryMode: NumberEntryMode = NumberEntryMode.DECIMAL,
     val startWeekOnMonday: Boolean = true,
+    /** Salted hash produced by [PinHasher.hash]; empty when no PIN is set. Never the raw PIN. */
     val passcode: String = "",
+    val biometricUnlock: Boolean = false,
+    /** Seconds in background before the PIN is required again (0 = immediately). */
+    val autoLockSeconds: Int = 30,
+    val hideWidgetAmounts: Boolean = false,
+    /** Budget shown on the Insights widget; null = overall budget (or first one). */
+    val widgetBudgetId: Long? = null,
+    val budgetAlerts: Boolean = true,
+    val billReminders: Boolean = true,
+    val debtReminders: Boolean = true,
     val showCents: Boolean = true,
     val showPlusMinusSign: Boolean = true,
     val showCalculator: Boolean = true,
@@ -177,10 +223,57 @@ data class AppSettings(
     val showLogLineGraph: Boolean = false,
     val animatedCharts: Boolean = true,
     val hapticsEnabled: Boolean = true,
-    val logSummaryMode: LogSummaryMode = LogSummaryMode.TOTAL_SPENT
+    val logSummaryMode: LogSummaryMode = LogSummaryMode.TOTAL_SPENT,
+    val reminderEnabled: Boolean = false,
+    val reminderRandomTime: Boolean = false,
+    val reminderHour: Int = 20,
+    val reminderMinute: Int = 0
 ) {
     val currency: CurrencyOption
         get() = CurrencyOption.fromCode(currencyCode)
+
+    val hasPasscode: Boolean
+        get() = passcode.isNotEmpty()
+}
+
+/** Salted SHA-256 PIN hashing. Stored format: `v1:<saltHex>:<hashHex>`. */
+object PinHasher {
+    private const val PREFIX = "v1"
+
+    fun hash(pin: String, salt: ByteArray = randomSalt()): String {
+        val digest = digest(pin, salt)
+        return "$PREFIX:${salt.toHex()}:${digest.toHex()}"
+    }
+
+    fun verify(pin: String, stored: String): Boolean {
+        val parts = stored.split(':')
+        if (parts.size != 3 || parts[0] != PREFIX) {
+            // Legacy plaintext PIN (pre-2.4). Compared once, then migrated by the repository.
+            return stored.isNotEmpty() && stored == pin
+        }
+        val salt = parts[1].fromHex() ?: return false
+        val expected = parts[2].fromHex() ?: return false
+        return java.security.MessageDigest.isEqual(expected, digest(pin, salt))
+    }
+
+    fun isHashed(stored: String): Boolean = stored.startsWith("$PREFIX:")
+
+    private fun digest(pin: String, salt: ByteArray): ByteArray {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        var out = salt + pin.toByteArray(Charsets.UTF_8)
+        // Key stretching keeps a stolen hash of a 4-digit PIN from being trivially looked up.
+        repeat(10_000) { out = md.digest(out + salt) }
+        return out
+    }
+
+    private fun randomSalt(): ByteArray = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+
+    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
+
+    private fun String.fromHex(): ByteArray? {
+        if (length % 2 != 0) return null
+        return runCatching { chunked(2).map { it.toInt(16).toByte() }.toByteArray() }.getOrNull()
+    }
 }
 
 @Immutable
@@ -217,7 +310,12 @@ data class BudgetStatus(
     val elapsedPeriodRatio: Float,
     val daysRemainingInPeriod: Int,
     val dailySafeAllowance: Double,
-    val isOverBudget: Boolean
+    val isOverBudget: Boolean,
+    val cycleStart: LocalDate,
+    val cycleEnd: LocalDate,
+    val cycleRangeLabel: String,
+    /** Expenses dated after the reference date but inside this cycle (not counted as spent). */
+    val scheduled: Double = 0.0
 )
 
 /**
@@ -515,6 +613,85 @@ object DimeAnalytics {
         }
     }
 
+    fun formatOrdinalDay(day: Int): String {
+        val mod100 = day % 100
+        val suffix = if (mod100 in 11..13) {
+            "th"
+        } else {
+            when (day % 10) {
+                1 -> "st"
+                2 -> "nd"
+                3 -> "rd"
+                else -> "th"
+            }
+        }
+        return "$day$suffix"
+    }
+
+    private fun clampedDayOfMonth(ym: YearMonth, desiredDay: Int): LocalDate =
+        ym.atDay(desiredDay.coerceIn(1, ym.lengthOfMonth()))
+
+    fun formatCycleRange(start: LocalDate, end: LocalDate): String {
+        return if (start.year == end.year && start.month == end.month) {
+            "${start.dayOfMonth} – ${end.format(STEPPER_SHORT_DAY_FMT)}"
+        } else {
+            "${start.format(STEPPER_SHORT_DAY_FMT)} – ${end.format(STEPPER_SHORT_DAY_FMT)}"
+        }
+    }
+
+    fun budgetCycleRange(
+        period: BudgetPeriod,
+        cycleAnchor: BudgetCycleAnchor = BudgetCycleAnchor.STARTS_ON,
+        cycleDay: Int? = null,
+        referenceDate: LocalDate = LocalDate.now(),
+        startWeekOnMonday: Boolean = true
+    ): Pair<LocalDate, LocalDate> {
+        return when (period) {
+            BudgetPeriod.WEEKLY -> {
+                val defaultIsoDay = when {
+                    cycleAnchor == BudgetCycleAnchor.STARTS_ON ->
+                        if (startWeekOnMonday) DayOfWeek.MONDAY.value else DayOfWeek.SUNDAY.value
+                    else ->
+                        if (startWeekOnMonday) DayOfWeek.SUNDAY.value else DayOfWeek.SATURDAY.value
+                }
+                val dow = DayOfWeek.of((cycleDay ?: defaultIsoDay).coerceIn(1, 7))
+                if (cycleAnchor == BudgetCycleAnchor.STARTS_ON) {
+                    val start = referenceDate.with(TemporalAdjusters.previousOrSame(dow))
+                    start to start.plusDays(6)
+                } else {
+                    val end = referenceDate.with(TemporalAdjusters.nextOrSame(dow))
+                    end.minusDays(6) to end
+                }
+            }
+
+            BudgetPeriod.MONTHLY -> {
+                val defaultMonthDay = if (cycleAnchor == BudgetCycleAnchor.STARTS_ON) 1 else 31
+                val desiredDay = (cycleDay ?: defaultMonthDay).coerceIn(1, 31)
+                val currentYm = YearMonth.from(referenceDate)
+
+                if (cycleAnchor == BudgetCycleAnchor.STARTS_ON) {
+                    val thisMonthStart = clampedDayOfMonth(currentYm, desiredDay)
+                    if (!referenceDate.isBefore(thisMonthStart)) {
+                        val nextStart = clampedDayOfMonth(currentYm.plusMonths(1), desiredDay)
+                        thisMonthStart to nextStart.minusDays(1)
+                    } else {
+                        val prevStart = clampedDayOfMonth(currentYm.minusMonths(1), desiredDay)
+                        prevStart to thisMonthStart.minusDays(1)
+                    }
+                } else {
+                    val thisMonthEnd = clampedDayOfMonth(currentYm, desiredDay)
+                    if (!referenceDate.isAfter(thisMonthEnd)) {
+                        val prevEnd = clampedDayOfMonth(currentYm.minusMonths(1), desiredDay)
+                        prevEnd.plusDays(1) to thisMonthEnd
+                    } else {
+                        val nextEnd = clampedDayOfMonth(currentYm.plusMonths(1), desiredDay)
+                        thisMonthEnd.plusDays(1) to nextEnd
+                    }
+                }
+            }
+        }
+    }
+
     fun calculateBudgetStatus(
         budget: Budget,
         allTransactions: List<Transaction>,
@@ -522,27 +699,34 @@ object DimeAnalytics {
         referenceDate: LocalDate = LocalDate.now(),
         startWeekOnMonday: Boolean = true
     ): BudgetStatus {
-        val (start, end) = when (budget.period) {
-            BudgetPeriod.WEEKLY -> {
-                val firstDay = if (startWeekOnMonday) DayOfWeek.MONDAY else DayOfWeek.SUNDAY
-                val s = referenceDate.with(TemporalAdjusters.previousOrSame(firstDay))
-                s to s.plusDays(6)
-            }
-            BudgetPeriod.MONTHLY -> {
-                val ym = YearMonth.from(referenceDate)
-                ym.atDay(1) to ym.atEndOfMonth()
-            }
-        }
+        val (start, end) = budgetCycleRange(
+            period = budget.period,
+            cycleAnchor = budget.cycleAnchor,
+            cycleDay = budget.cycleDay,
+            referenceDate = referenceDate,
+            startWeekOnMonday = startWeekOnMonday
+        )
 
         val startEpoch = start.toEpochDay()
         val endEpoch = end.toEpochDay()
+        val refEpoch = referenceDate.toEpochDay()
 
-        val spent = allTransactions
+        val inCycle = allTransactions
             .asSequence()
             .filter { it.type == TransactionType.EXPENSE }
             .filter { it.dateEpochDay in startEpoch..endEpoch }
-            .filter { budget.categoryId == null || it.categoryId == budget.categoryId }
-            .sumOf { it.amount }
+            .filter { tx ->
+                if (budget.categoryId != null) {
+                    tx.categoryId == budget.categoryId
+                } else {
+                    // Lending money is not "spending": keep loan transfers out of the overall budget.
+                    categoriesById[tx.categoryId]?.systemKey != Category.SYSTEM_KEY_DEBT
+                }
+            }
+            .toList()
+        // Future-dated (scheduled) expenses are reported separately, not as already spent.
+        val spent = inCycle.filter { it.dateEpochDay <= refEpoch }.sumOf { it.amount }
+        val scheduled = inCycle.filter { it.dateEpochDay > refEpoch }.sumOf { it.amount }
 
         val remaining = budget.limitAmount - spent
         val totalDaysInPeriod = max(1, (endEpoch - startEpoch + 1).toInt())
@@ -562,8 +746,30 @@ object DimeAnalytics {
             elapsedPeriodRatio = elapsedRatio,
             daysRemainingInPeriod = daysLeft,
             dailySafeAllowance = dailySafe,
-            isOverBudget = spent > budget.limitAmount + 0.001
+            isOverBudget = spent > budget.limitAmount + 0.001,
+            cycleStart = start,
+            cycleEnd = end,
+            cycleRangeLabel = formatCycleRange(start, end),
+            scheduled = scheduled
         )
+    }
+
+    /** Highest alert level (100, 80 or 50 percent) reached by a budget usage ratio, or null. */
+    fun budgetAlertLevel(progressRatio: Float): Int? =
+        listOf(100, 80, 50).firstOrNull { progressRatio >= it / 100f - 0.00001f }
+
+    /** Pace of spending vs. elapsed time: drives widget/progress colors. */
+    enum class BudgetPace { ON_TRACK, AHEAD, OVER }
+
+    fun budgetPace(status: BudgetStatus): BudgetPace = when {
+        status.isOverBudget -> BudgetPace.OVER
+        status.progressRatio > status.elapsedPeriodRatio + 0.10f -> BudgetPace.AHEAD
+        else -> BudgetPace.ON_TRACK
+    }
+
+    fun nextLocalMidnightMillis(nowMillis: Long, zoneId: ZoneId): Long {
+        val today = Instant.ofEpochMilli(nowMillis).atZone(zoneId).toLocalDate()
+        return today.plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
     }
 
     fun calculateDebtSummary(debts: List<Debt>): DebtSummary {
@@ -612,6 +818,58 @@ object DimeAnalytics {
         }
     }
 
+    /**
+     * The n-th occurrence (n >= 0) of a series starting at [start]. Always derived from the
+     * start date, so monthly series keep their day-of-month (Jan 31 → Feb 28 → Mar 31).
+     */
+    fun nthOccurrence(start: LocalDate, cycle: RepeatCycle, n: Long): LocalDate? = when (cycle) {
+        RepeatCycle.NONE -> if (n == 0L) start else null
+        RepeatCycle.DAILY -> start.plusDays(n)
+        RepeatCycle.WEEKLY -> start.plusWeeks(n)
+        RepeatCycle.MONTHLY -> start.plusMonths(n)
+        RepeatCycle.YEARLY -> start.plusYears(n)
+    }
+
+    /** Smallest n >= 1 whose occurrence is strictly after [after]. O(1), no iteration from the start. */
+    fun firstOccurrenceIndexAfter(start: LocalDate, cycle: RepeatCycle, after: LocalDate): Long? {
+        if (cycle == RepeatCycle.NONE) return null
+        if (after.isBefore(start)) return 1L
+        var n = when (cycle) {
+            RepeatCycle.DAILY -> ChronoUnit.DAYS.between(start, after)
+            RepeatCycle.WEEKLY -> ChronoUnit.WEEKS.between(start, after)
+            RepeatCycle.MONTHLY -> ChronoUnit.MONTHS.between(YearMonth.from(start), YearMonth.from(after))
+            RepeatCycle.YEARLY -> (after.year - start.year).toLong()
+            RepeatCycle.NONE -> 0L
+        }.coerceAtLeast(1L)
+        // Step back while the previous index is still after `after`, then forward until strictly after.
+        while (n > 1 && nthOccurrence(start, cycle, n - 1)!!.isAfter(after)) n--
+        while (!nthOccurrence(start, cycle, n)!!.isAfter(after)) n++
+        return n
+    }
+
+    /** Occurrence dates of [root] in (afterExclusive, untilInclusive]. */
+    fun recurringDatesBetween(
+        root: Transaction,
+        afterExclusive: LocalDate,
+        untilInclusive: LocalDate,
+        maxCount: Int = 5_000
+    ): List<LocalDate> {
+        var n = firstOccurrenceIndexAfter(root.localDate, root.repeatCycle, afterExclusive) ?: return emptyList()
+        val out = mutableListOf<LocalDate>()
+        while (out.size < maxCount) {
+            val date = nthOccurrence(root.localDate, root.repeatCycle, n) ?: break
+            if (date.isAfter(untilInclusive)) break
+            out.add(date)
+            n++
+        }
+        return out
+    }
+
+    /**
+     * Instances due up to [today] for every recurring root. Generation resumes after the root's
+     * [Transaction.lastGeneratedEpochDay] (or, for legacy data, after the latest existing
+     * instance), so instances the user deleted are never recreated.
+     */
     fun findDueRecurringInstances(
         existingTransactions: List<Transaction>,
         today: LocalDate = LocalDate.now()
@@ -621,20 +879,24 @@ object DimeAnalytics {
         }
         if (roots.isEmpty()) return emptyList()
 
+        val latestInstanceByRoot = existingTransactions
+            .filter { it.templateId != null }
+            .groupBy { it.templateId!! }
+            .mapValues { (_, list) -> list.maxOf { it.dateEpochDay } }
         val existingKeys = existingTransactions
             .map { (it.templateId ?: it.id) to it.dateEpochDay }
             .toMutableSet()
 
         val generated = mutableListOf<Transaction>()
-        val todayEpoch = today.toEpochDay()
-
         for (root in roots) {
-            var cursor = nextOccurrence(root.localDate, root.repeatCycle)
-            var safetyCount = 0
-            while (cursor != null && cursor.toEpochDay() <= todayEpoch && safetyCount < 366) {
-                val epoch = cursor.toEpochDay()
-                val key = root.id to epoch
-                if (key !in existingKeys) {
+            val resumeAfter = maxOf(
+                root.dateEpochDay,
+                root.lastGeneratedEpochDay ?: Long.MIN_VALUE,
+                latestInstanceByRoot[root.id] ?: Long.MIN_VALUE
+            )
+            recurringDatesBetween(root, LocalDate.ofEpochDay(resumeAfter), today).forEach { date ->
+                val epoch = date.toEpochDay()
+                if (existingKeys.add(root.id to epoch)) {
                     generated.add(
                         Transaction(
                             id = 0L,
@@ -648,13 +910,16 @@ object DimeAnalytics {
                             templateId = root.id
                         )
                     )
-                    existingKeys.add(key)
                 }
-                cursor = nextOccurrence(cursor, root.repeatCycle)
-                safetyCount++
             }
         }
         return generated
+    }
+
+    /** Next occurrence of [root] strictly after [after], or null for non-recurring rows. */
+    fun nextRecurringDate(root: Transaction, after: LocalDate): LocalDate? {
+        val n = firstOccurrenceIndexAfter(root.localDate, root.repeatCycle, after) ?: return null
+        return nthOccurrence(root.localDate, root.repeatCycle, n)
     }
 
     fun buildUpcomingPreviewList(
@@ -668,13 +933,7 @@ object DimeAnalytics {
             it.repeatCycle != RepeatCycle.NONE && it.templateId == null && it.dateEpochDay <= todayEpoch
         }
         val nextRecurringPreviews = roots.mapNotNull { root ->
-            var cursor = nextOccurrence(root.localDate, root.repeatCycle)
-            var guardCount = 0
-            while (cursor != null && cursor.toEpochDay() <= todayEpoch && guardCount < 400) {
-                cursor = nextOccurrence(cursor, root.repeatCycle)
-                guardCount++
-            }
-            cursor?.let { nextDate ->
+            nextRecurringDate(root, today)?.let { nextDate ->
                 root.copy(dateEpochDay = nextDate.toEpochDay())
             }
         }
@@ -746,18 +1005,163 @@ object DimeAnalytics {
         currencyCode: String
     ): String {
         val sb = StringBuilder()
-        sb.appendLine("Date,Type,Category,Amount,Currency,Note,Recurring")
+        sb.appendLine(CSV_HEADER)
         transactions
             .sortedWith(compareByDescending<Transaction> { it.dateEpochDay }.thenByDescending { it.createdAtMillis })
             .forEach { tx ->
                 val catName = categoriesById[tx.categoryId]?.name ?: "Other"
-                val escapedNote = "\"" + tx.note.replace("\"", "\"\"") + "\""
-                val escapedCat = "\"" + catName.replace("\"", "\"\"") + "\""
                 val repeatText = if (tx.templateId != null) "Auto-Generated" else tx.repeatCycle.shortLabel
                 sb.appendLine(
-                    "${tx.localDate},${tx.type.label},$escapedCat,${"%.2f".format(Locale.US, tx.amount)},$currencyCode,$escapedNote,$repeatText"
+                    "${tx.localDate},${tx.type.label},${csvCell(catName)},${"%.2f".format(Locale.US, tx.amount)},$currencyCode,${csvCell(tx.note)},$repeatText"
                 )
             }
         return sb.toString()
+    }
+
+    const val CSV_HEADER = "Date,Type,Category,Amount,Currency,Note,Recurring"
+
+    /**
+     * Quotes a CSV cell and neutralizes spreadsheet formula injection: cells starting with
+     * = + - @ (or tab/CR) get a leading apostrophe so Excel/Sheets treat them as text.
+     */
+    fun csvCell(value: String): String {
+        val safe = if (value.isNotEmpty() && value[0] in "=+-@\t\r") "'$value" else value
+        return "\"" + safe.replace("\"", "\"\"") + "\""
+    }
+
+    /** One parsed row from an imported CSV; category is matched or created by name. */
+    data class CsvImportRow(
+        val date: LocalDate,
+        val type: TransactionType,
+        val categoryName: String,
+        val amount: Double,
+        val note: String
+    )
+
+    data class CsvImportResult(val rows: List<CsvImportRow>, val skippedLines: Int)
+
+    /** RFC-4180 style line splitter (handles quoted cells, escaped quotes, embedded commas). */
+    fun splitCsvLine(line: String): List<String> {
+        val cells = mutableListOf<String>()
+        val cur = StringBuilder()
+        var inQuotes = false
+        var i = 0
+        while (i < line.length) {
+            val ch = line[i]
+            when {
+                inQuotes && ch == '"' && i + 1 < line.length && line[i + 1] == '"' -> { cur.append('"'); i++ }
+                ch == '"' -> inQuotes = !inQuotes
+                ch == ',' && !inQuotes -> { cells.add(cur.toString()); cur.clear() }
+                else -> cur.append(ch)
+            }
+            i++
+        }
+        cells.add(cur.toString())
+        return cells.map { it.trim() }
+    }
+
+    private val IMPORT_DATE_FORMATS = listOf(
+        DateTimeFormatter.ISO_LOCAL_DATE,
+        DateTimeFormatter.ofPattern("M/d/yyyy", Locale.US),
+        DateTimeFormatter.ofPattern("d/M/yyyy", Locale.US),
+        DateTimeFormatter.ofPattern("yyyy/M/d", Locale.US),
+        DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US),
+        DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
+    )
+
+    fun parseImportDate(raw: String): LocalDate? {
+        val s = raw.trim().removePrefix("'")
+        for (fmt in IMPORT_DATE_FORMATS) {
+            runCatching { return LocalDate.parse(s, fmt) }
+        }
+        return null
+    }
+
+    /**
+     * Parses a CSV with a header row. Recognized headers (case-insensitive): Date, Type,
+     * Category, Amount, Note/Description/Memo. Barya's own export round-trips exactly.
+     * Without a Type column, negative amounts are expenses and positive ones income.
+     */
+    fun parseCsvImport(text: String): CsvImportResult {
+        val lines = text.lineSequence().map { it.trimEnd('\r') }.filter { it.isNotBlank() }.toList()
+        if (lines.isEmpty()) return CsvImportResult(emptyList(), 0)
+        val header = splitCsvLine(lines.first()).map { it.lowercase(Locale.US).removePrefix("\uFEFF") }
+        fun col(vararg names: String) = header.indexOfFirst { it in names }
+        val dateCol = col("date")
+        val typeCol = col("type")
+        val catCol = col("category")
+        val amountCol = col("amount")
+        val noteCol = col("note", "description", "memo", "notes")
+        if (dateCol < 0 || amountCol < 0) return CsvImportResult(emptyList(), lines.size - 1)
+
+        var skipped = 0
+        val rows = lines.drop(1).mapNotNull { line ->
+            val cells = splitCsvLine(line)
+            val date = cells.getOrNull(dateCol)?.let(::parseImportDate)
+            val rawAmount = cells.getOrNull(amountCol)
+                ?.replace(Regex("[^0-9.\\-]"), "")
+                ?.toDoubleOrNull()
+            if (date == null || rawAmount == null || rawAmount == 0.0) {
+                skipped++
+                return@mapNotNull null
+            }
+            val typeText = cells.getOrNull(typeCol)?.lowercase(Locale.US).orEmpty()
+            val type = when {
+                typeText.startsWith("inc") -> TransactionType.INCOME
+                typeText.startsWith("exp") -> TransactionType.EXPENSE
+                rawAmount > 0 && typeCol < 0 -> TransactionType.INCOME
+                else -> TransactionType.EXPENSE
+            }
+            CsvImportRow(
+                date = date,
+                type = type,
+                categoryName = cells.getOrNull(catCol)?.removePrefix("'")?.ifBlank { null } ?: "Imported",
+                amount = abs(rawAmount),
+                note = cells.getOrNull(noteCol)?.removePrefix("'").orEmpty()
+            )
+        }
+        return CsvImportResult(rows, skipped)
+    }
+
+    fun formatTime12Hour(hour: Int, minute: Int): String {
+        val safeH = hour.coerceIn(0, 23)
+        val safeM = minute.coerceIn(0, 59)
+        val period = if (safeH < 12) "AM" else "PM"
+        val displayHour = when {
+            safeH == 0 -> 12
+            safeH > 12 -> safeH - 12
+            else -> safeH
+        }
+        return "%d:%02d %s".format(Locale.US, displayHour, safeM, period)
+    }
+
+    /**
+     * Generates a pleasant daytime reminder time between 9:00 AM (09:00) and 8:59 PM (20:59).
+     */
+    fun generateRandomDaytimeHourMinute(
+        random: kotlin.random.Random = kotlin.random.Random.Default
+    ): Pair<Int, Int> {
+        val hour = random.nextInt(from = 9, until = 21)
+        val minute = random.nextInt(from = 0, until = 60)
+        return hour to minute
+    }
+
+    fun computeNextReminderTriggerMillis(
+        nowMillis: Long,
+        zoneId: ZoneId,
+        hour: Int,
+        minute: Int,
+        forceTomorrow: Boolean = false
+    ): Long {
+        val nowZdt = Instant.ofEpochMilli(nowMillis).atZone(zoneId)
+        val baseDate = if (forceTomorrow) nowZdt.toLocalDate().plusDays(1) else nowZdt.toLocalDate()
+        var candidate = baseDate
+            .atTime(hour.coerceIn(0, 23), minute.coerceIn(0, 59), 0)
+            .atZone(zoneId)
+
+        if (!forceTomorrow && candidate.toInstant().toEpochMilli() <= nowMillis + 5_000L) {
+            candidate = candidate.plusDays(1)
+        }
+        return candidate.toInstant().toEpochMilli()
     }
 }

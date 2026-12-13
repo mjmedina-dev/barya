@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Long-press launcher shortcuts. MainActivity reads the extra as a LaunchShortcutAction. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_expense"
+        android:shortcutId="add_expense"
+        android:shortcutLongLabel="@string/shortcut_add_expense_long"
+        android:shortcutShortLabel="@string/shortcut_add_expense_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.dime.tracker.MainActivity"
+            android:targetPackage="com.dime.tracker">
+            <extra android:name="com.dime.tracker.EXTRA_SHORTCUT_ACTION" android:value="ADD_EXPENSE" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_income"
+        android:shortcutId="add_income"
+        android:shortcutLongLabel="@string/shortcut_add_income_long"
+        android:shortcutShortLabel="@string/shortcut_add_income_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.dime.tracker.MainActivity"
+            android:targetPackage="com.dime.tracker">
+            <extra android:name="com.dime.tracker.EXTRA_SHORTCUT_ACTION" android:value="ADD_INCOME" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_insights"
+        android:shortcutId="insights"
+        android:shortcutLongLabel="@string/shortcut_insights_long"
+        android:shortcutShortLabel="@string/shortcut_insights_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.dime.tracker.MainActivity"
+            android:targetPackage="com.dime.tracker">
+            <extra android:name="com.dime.tracker.EXTRA_SHORTCUT_ACTION" android:value="OPEN_INSIGHTS" />
+        </intent>
+    </shortcut>
+</shortcuts>

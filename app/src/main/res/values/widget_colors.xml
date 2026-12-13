@@ -1,0 +1,16 @@
+<resources>
+    <!-- Light widget palette. The updater forces light/dark from the app theme setting, so
+         these are read through a configuration context (see BaryaWidgetUpdater.palette). -->
+    <color name="widget_card_bg">#FFFFFFFF</color>
+    <color name="widget_border">#FFE6E6EB</color>
+    <color name="widget_text_primary">#FF1C1C1E</color>
+    <!-- Darkened from #848388 for WCAG AA contrast (≥ 4.5:1) at 10–11sp on white. -->
+    <color name="widget_subtitle">#FF6C6C70</color>
+    <color name="widget_primary_btn_bg">#FF1C1C1E</color>
+    <color name="widget_primary_btn_text">#FFFFFFFF</color>
+    <color name="widget_secondary_btn_text">#FF1C1C1E</color>
+    <color name="widget_secondary_btn_bg">#FFF3F3F6</color>
+    <color name="widget_income_accent">#FF248A3D</color>
+    <color name="widget_pace_ahead">#FFC27C0E</color>
+    <color name="widget_pace_over">#FFD70015</color>
+</resources>

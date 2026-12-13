@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -17,8 +19,8 @@ android {
         applicationId = "com.dime.tracker"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "2.1.0"
+        versionCode = 5
+        versionName = "2.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -26,11 +28,41 @@ android {
         }
     }
 
+    androidResources {
+        // The app ships English only; drop the translated strings bundled by libraries.
+        localeFilters += listOf("en")
+    }
+
+    // Release signing reads a local, uncommitted keystore.properties (see README):
+    //   storeFile=/path/to/barya-release.jks
+    //   storePassword=...   keyAlias=...   keyPassword=...
+    // Environment variables BARYA_STORE_FILE / BARYA_STORE_PASSWORD / BARYA_KEY_ALIAS /
+    // BARYA_KEY_PASSWORD work too (CI). Without either, release builds are left unsigned
+    // instead of silently using the debug key.
+    val keystoreProps = Properties().apply {
+        val f = rootProject.file("keystore.properties")
+        if (f.exists()) f.inputStream().use { load(it) }
+    }
+    fun signingValue(key: String, env: String): String? =
+        keystoreProps.getProperty(key) ?: System.getenv(env)
+    val releaseStoreFile = signingValue("storeFile", "BARYA_STORE_FILE")
+
+    signingConfigs {
+        if (releaseStoreFile != null) {
+            create("release") {
+                storeFile = file(releaseStoreFile)
+                storePassword = signingValue("storePassword", "BARYA_STORE_PASSWORD")
+                keyAlias = signingValue("keyAlias", "BARYA_KEY_ALIAS")
+                keyPassword = signingValue("keyPassword", "BARYA_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -64,6 +96,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
     implementation("androidx.activity:activity-compose:1.12.4")
+    implementation("androidx.biometric:biometric:1.1.0")
+    implementation("androidx.fragment:fragment-ktx:1.8.9")
 
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")

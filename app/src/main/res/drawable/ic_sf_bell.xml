@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- SF Symbol: bell.fill -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,21.5C13.25,21.5 14.28,20.52 14.35,19.3H9.65C9.72,20.52 10.75,21.5 12,21.5ZM18.3,15.4V10.8C18.3,7.58 16.38,4.93 13.45,4.28V3.6C13.45,2.8 12.8,2.15 12,2.15C11.2,2.15 10.55,2.8 10.55,3.6V4.28C7.62,4.93 5.7,7.58 5.7,10.8V15.4L3.95,17.15C3.52,17.58 3.82,18.3 4.42,18.3H19.58C20.18,18.3 20.48,17.58 20.05,17.15L18.3,15.4Z" />
+</vector>

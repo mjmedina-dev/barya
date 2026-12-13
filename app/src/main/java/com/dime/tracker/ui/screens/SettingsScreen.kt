@@ -1,6 +1,10 @@
 package com.dime.tracker.ui.screens
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -48,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +62,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -77,19 +83,22 @@ import com.dime.tracker.model.Category
 import com.dime.tracker.model.CurrencyOption
 import com.dime.tracker.model.DimeColorPalette
 import com.dime.tracker.model.NumberEntryMode
+import com.dime.tracker.model.PinHasher
 import com.dime.tracker.model.ThemeMode
 import com.dime.tracker.model.TransactionType
+import com.dime.tracker.reminders.BaryaReminderScheduler
 import com.dime.tracker.ui.components.CategoryEmojiTile
 import com.dime.tracker.ui.components.DimeChoicePill
 import com.dime.tracker.ui.components.DimeGlassCircleButton
 import com.dime.tracker.ui.theme.BaryaTheme
 import com.dime.tracker.ui.theme.LocalReducedMotion
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 private enum class SettingsSubPage {
     ROOT,
-    CATEGORIES,
-    LEDGER_INPUT,
-    DISPLAY_FEEDBACK
+    CATEGORIES
 }
 
 @Composable
@@ -97,15 +106,23 @@ fun SettingsScreen(
     settings: AppSettings,
     categories: List<Category>,
     transactionCount: Int,
-    debtCount: Int,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onAddCategory: (Category) -> Unit,
     onDeleteCategory: (Long, ((Boolean) -> Unit)?) -> Unit,
     onExportCsv: () -> Unit,
     onResetAllData: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** Budgets the Insights widget can show: id to display label. */
+    widgetBudgetChoices: List<Pair<Long, String>> = emptyList(),
+    biometricAvailable: Boolean = false,
+    onExportBackup: () -> Unit = {},
+    onRestoreBackup: () -> Unit = {},
+    onImportCsv: () -> Unit = {}
 ) {
     var currentPage by rememberSaveable { mutableStateOf(SettingsSubPage.ROOT) }
+    var showAutoLockDialog by remember { mutableStateOf(false) }
+    var showWidgetBudgetDialog by remember { mutableStateOf(false) }
+    var showRestoreConfirm by remember { mutableStateOf(false) }
     var categoryTabType by rememberSaveable { mutableStateOf(TransactionType.EXPENSE) }
 
     var showCurrencyDialog by remember { mutableStateOf(false) }
@@ -115,11 +132,38 @@ fun SettingsScreen(
     var showNewCategoryDialog by remember { mutableStateOf(false) }
     var showPasscodeDialog by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
+    var showReminderDialog by remember { mutableStateOf(false) }
+    var showWeekStartDialog by remember { mutableStateOf(false) }
     var categoryDeleteError by remember { mutableStateOf<String?>(null) }
 
     val colors = BaryaTheme.colors
     val reduceMotion = LocalReducedMotion.current
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val context = LocalContext.current
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) onUpdateSettings { it.copy(reminderEnabled = false) }
+    }
+
+    fun requestNotificationsIfNeeded() {
+        BaryaReminderScheduler.ensureChannels(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !BaryaReminderScheduler.hasNotificationPermission(context)
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    fun toggleReminder(enabled: Boolean) {
+        onUpdateSettings { it.copy(reminderEnabled = enabled) }
+        if (enabled) requestNotificationsIfNeeded()
+    }
+
+    fun toggleNotificationSetting(enabled: Boolean, update: (AppSettings) -> AppSettings) {
+        onUpdateSettings(update)
+        if (enabled) requestNotificationsIfNeeded()
+    }
 
     BackHandler(enabled = currentPage != SettingsSubPage.ROOT) {
         currentPage = SettingsSubPage.ROOT
@@ -148,17 +192,29 @@ fun SettingsScreen(
                 settings = settings,
                 categoryCount = categories.size,
                 transactionCount = transactionCount,
-                debtCount = debtCount,
                 navBottom = navBottom,
                 onOpenCurrency = { showCurrencyDialog = true },
                 onOpenCategories = { currentPage = SettingsSubPage.CATEGORIES },
-                onOpenLedgerInput = { currentPage = SettingsSubPage.LEDGER_INPUT },
+                onOpenWeekStart = { showWeekStartDialog = true },
+                onOpenNumberEntry = { showNumberEntryDialog = true },
                 onOpenTheme = { showThemeDialog = true },
                 onOpenFont = { showFontDialog = true },
-                onOpenDisplayFeedback = { currentPage = SettingsSubPage.DISPLAY_FEEDBACK },
                 onOpenPasscode = { showPasscodeDialog = true },
                 onExportCsv = onExportCsv,
-                onOpenResetConfirm = { showResetConfirm = true }
+                onOpenResetConfirm = { showResetConfirm = true },
+                onToggleReminder = ::toggleReminder,
+                onOpenReminderTime = { showReminderDialog = true },
+                onUpdateSettings = onUpdateSettings,
+                onToggleNotificationSetting = ::toggleNotificationSetting,
+                biometricAvailable = biometricAvailable,
+                widgetBudgetLabel = settings.widgetBudgetId
+                    ?.let { id -> widgetBudgetChoices.firstOrNull { it.first == id }?.second }
+                    ?: "Automatic",
+                onOpenAutoLock = { showAutoLockDialog = true },
+                onOpenWidgetBudget = { showWidgetBudgetDialog = true },
+                onExportBackup = onExportBackup,
+                onRestoreBackup = { showRestoreConfirm = true },
+                onImportCsv = onImportCsv
             )
 
             SettingsSubPage.CATEGORIES -> SettingsCategoriesSubPage(
@@ -175,21 +231,6 @@ fun SettingsScreen(
                         }
                     }
                 }
-            )
-
-            SettingsSubPage.LEDGER_INPUT -> SettingsLedgerInputSubPage(
-                settings = settings,
-                navBottom = navBottom,
-                onBack = { currentPage = SettingsSubPage.ROOT },
-                onUpdateSettings = onUpdateSettings,
-                onOpenNumberEntry = { showNumberEntryDialog = true }
-            )
-
-            SettingsSubPage.DISPLAY_FEEDBACK -> SettingsDisplayFeedbackSubPage(
-                settings = settings,
-                navBottom = navBottom,
-                onBack = { currentPage = SettingsSubPage.ROOT },
-                onUpdateSettings = onUpdateSettings
             )
         }
     }
@@ -400,7 +441,7 @@ fun SettingsScreen(
                     if (settings.passcode.isNotEmpty()) {
                         TextButton(
                             onClick = {
-                                onUpdateSettings { it.copy(passcode = "") }
+                                onUpdateSettings { it.copy(passcode = "", biometricUnlock = false) }
                                 showPasscodeDialog = false
                             }
                         ) {
@@ -416,7 +457,13 @@ fun SettingsScreen(
                     modifier = Modifier
                         .clip(CircleShape)
                         .clickable(enabled = pin.length == 4) {
-                            onUpdateSettings { it.copy(passcode = pin) }
+                            val hashed = PinHasher.hash(pin)
+                            val firstTime = !settings.hasPasscode
+                            onUpdateSettings {
+                                // A newly locked app should not show amounts on the home screen
+                                // either; the user can switch this back off in Privacy & Data.
+                                it.copy(passcode = hashed, hideWidgetAmounts = it.hideWidgetAmounts || firstTime)
+                            }
                             showPasscodeDialog = false
                         }
                 ) {
@@ -430,7 +477,68 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showPasscodeDialog = false }) {
-                    Text("Cancel", color = colors.subtitleText)
+                    Text("Cancel", color = colors.primaryText)
+                }
+            }
+        )
+    }
+
+    if (showReminderDialog) {
+        ReminderTimeDialog(
+            settings = settings,
+            onDismiss = { showReminderDialog = false },
+            onSave = { random, hour, minute ->
+                onUpdateSettings {
+                    it.copy(
+                        reminderRandomTime = random,
+                        reminderHour = hour,
+                        reminderMinute = minute
+                    )
+                }
+                showReminderDialog = false
+            }
+        )
+    }
+
+    if (showWeekStartDialog) {
+        AlertDialog(
+            onDismissRequest = { showWeekStartDialog = false },
+            containerColor = colors.primaryBackground,
+            shape = MaterialTheme.shapes.large,
+            title = { Text("First Day of Week", color = colors.primaryText) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(true to "Monday", false to "Sunday").forEach { (isMonday, label) ->
+                        val active = settings.startWeekOnMonday == isMonday
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.small)
+                                .background(if (active) colors.secondaryBackground else Color.Transparent)
+                                .clickable {
+                                    onUpdateSettings { it.copy(startWeekOnMonday = isMonday) }
+                                    showWeekStartDialog = false
+                                }
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                color = colors.primaryText
+                            )
+                            if (active) {
+                                Text(text = "✓", color = colors.primaryText)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showWeekStartDialog = false }) {
+                    Text("Done", color = colors.primaryText)
                 }
             }
         )
@@ -469,7 +577,7 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showResetConfirm = false }) {
-                    Text("Cancel", color = colors.subtitleText)
+                    Text("Cancel", color = colors.primaryText)
                 }
             }
         )
@@ -489,6 +597,114 @@ fun SettingsScreen(
             }
         )
     }
+
+    if (showAutoLockDialog) {
+        SettingsChoiceDialog(
+            title = "Lock After",
+            options = AUTO_LOCK_OPTIONS,
+            selected = settings.autoLockSeconds,
+            onSelect = { seconds -> onUpdateSettings { it.copy(autoLockSeconds = seconds) } },
+            onDismiss = { showAutoLockDialog = false }
+        )
+    }
+
+    if (showWidgetBudgetDialog) {
+        SettingsChoiceDialog(
+            title = "Widget Budget",
+            options = listOf(-1L to "Automatic (Overall)") + widgetBudgetChoices,
+            selected = settings.widgetBudgetId ?: -1L,
+            onSelect = { id -> onUpdateSettings { it.copy(widgetBudgetId = id.takeIf { v -> v > 0 }) } },
+            onDismiss = { showWidgetBudgetDialog = false }
+        )
+    }
+
+    if (showRestoreConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRestoreConfirm = false },
+            containerColor = colors.primaryBackground,
+            shape = MaterialTheme.shapes.large,
+            title = { Text("Restore From Backup?", color = colors.primaryText) },
+            text = {
+                Text(
+                    text = "Everything currently in Barya will be replaced by the backup file you pick next. " +
+                        "Export a backup first if you want to keep today's data.",
+                    color = colors.subtitleText
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showRestoreConfirm = false
+                    onRestoreBackup()
+                }) {
+                    Text("Choose File", color = colors.alertRed)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRestoreConfirm = false }) {
+                    Text("Cancel", color = colors.primaryText)
+                }
+            }
+        )
+    }
+}
+
+private val AUTO_LOCK_OPTIONS = listOf(
+    0 to "Immediately",
+    30 to "After 30 seconds",
+    60 to "After 1 minute",
+    300 to "After 5 minutes",
+    900 to "After 15 minutes"
+)
+
+private fun autoLockLabel(seconds: Int): String =
+    AUTO_LOCK_OPTIONS.firstOrNull { it.first == seconds }?.second ?: "After ${seconds}s"
+
+@Composable
+private fun <T> SettingsChoiceDialog(
+    title: String,
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = BaryaTheme.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.primaryBackground,
+        shape = MaterialTheme.shapes.large,
+        title = { Text(title, color = colors.primaryText) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                options.forEach { (value, label) ->
+                    val active = value == selected
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.small)
+                            .background(if (active) colors.secondaryBackground else Color.Transparent)
+                            .clickable {
+                                onSelect(value)
+                                onDismiss()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                            color = colors.primaryText
+                        )
+                        if (active) Text(text = "✓", color = colors.primaryText)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done", color = colors.primaryText) }
+        }
+    )
 }
 
 @Composable
@@ -496,17 +712,27 @@ private fun SettingsRootContent(
     settings: AppSettings,
     categoryCount: Int,
     transactionCount: Int,
-    debtCount: Int,
     navBottom: Dp,
     onOpenCurrency: () -> Unit,
     onOpenCategories: () -> Unit,
-    onOpenLedgerInput: () -> Unit,
+    onOpenWeekStart: () -> Unit,
+    onOpenNumberEntry: () -> Unit,
     onOpenTheme: () -> Unit,
     onOpenFont: () -> Unit,
-    onOpenDisplayFeedback: () -> Unit,
     onOpenPasscode: () -> Unit,
     onExportCsv: () -> Unit,
-    onOpenResetConfirm: () -> Unit
+    onOpenResetConfirm: () -> Unit,
+    onToggleReminder: (Boolean) -> Unit,
+    onOpenReminderTime: () -> Unit,
+    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    onToggleNotificationSetting: (Boolean, (AppSettings) -> AppSettings) -> Unit,
+    biometricAvailable: Boolean,
+    widgetBudgetLabel: String,
+    onOpenAutoLock: () -> Unit,
+    onOpenWidgetBudget: () -> Unit,
+    onExportBackup: () -> Unit,
+    onRestoreBackup: () -> Unit,
+    onImportCsv: () -> Unit
 ) {
     val colors = BaryaTheme.colors
     val currency = settings.currency
@@ -530,7 +756,7 @@ private fun SettingsRootContent(
             )
         }
 
-        // Section 1: General (Core setup & categories — 3 clean navigation rows)
+        // Section 1: General
         item(key = "section_general") {
             DimeSettingsSection(title = "General") {
                 DimeSettingsRow(
@@ -550,18 +776,26 @@ private fun SettingsRootContent(
                 )
                 SettingsRowDivider()
                 DimeSettingsRow(
-                    iconRes = R.drawable.ic_sf_sliders,
+                    iconRes = R.drawable.ic_calendar,
+                    badgeColor = colors.badgeApricot,
+                    title = "First Day of Week",
+                    trailingValue = if (settings.startWeekOnMonday) "Monday" else "Sunday",
+                    onClick = onOpenWeekStart
+                )
+                SettingsRowDivider()
+                DimeSettingsRow(
+                    iconRes = R.drawable.ic_sf_keyboard,
                     badgeColor = colors.badgeSalmon,
-                    title = "Ledger & Input",
-                    trailingValue = "${settings.numberEntryMode.shortLabel} · ${if (settings.startWeekOnMonday) "Mon" else "Sun"}",
-                    onClick = onOpenLedgerInput
+                    title = "Number Keypad",
+                    trailingValue = settings.numberEntryMode.shortLabel,
+                    onClick = onOpenNumberEntry
                 )
             }
         }
 
-        // Section 2: Appearance & Feel (Theme, font & display preferences — 3 clean navigation rows)
+        // Section 2: Appearance
         item(key = "section_appearance") {
-            DimeSettingsSection(title = "Appearance & Feel") {
+            DimeSettingsSection(title = "Appearance") {
                 DimeSettingsRow(
                     iconRes = R.drawable.ic_sf_theme,
                     badgeColor = colors.badgeBlue,
@@ -577,27 +811,203 @@ private fun SettingsRootContent(
                     trailingValue = settings.appFont.shortLabel,
                     onClick = onOpenFont
                 )
+            }
+        }
+
+        // Section 3: Display
+        item(key = "section_display") {
+            DimeSettingsSection(title = "Display") {
+                DimeSettingsToggleRow(
+                    iconRes = R.drawable.ic_sf_cents,
+                    badgeColor = colors.badgeDustyRose,
+                    title = "Show Cents",
+                    checked = settings.showCents,
+                    onCheckedChange = { checked -> onUpdateSettings { it.copy(showCents = checked) } }
+                )
                 SettingsRowDivider()
-                DimeSettingsRow(
+                DimeSettingsToggleRow(
+                    iconRes = R.drawable.ic_sf_plusminus,
+                    badgeColor = colors.badgeCoral,
+                    title = "Show +/- Signs",
+                    checked = settings.showPlusMinusSign,
+                    onCheckedChange = { checked -> onUpdateSettings { it.copy(showPlusMinusSign = checked) } }
+                )
+                SettingsRowDivider()
+                DimeSettingsToggleRow(
+                    iconRes = R.drawable.ic_sf_sparkline,
+                    badgeColor = colors.badgeOrange,
+                    title = "Trend Line on Log",
+                    checked = settings.showLogLineGraph,
+                    onCheckedChange = { checked -> onUpdateSettings { it.copy(showLogLineGraph = checked) } }
+                )
+                SettingsRowDivider()
+                DimeSettingsToggleRow(
                     iconRes = R.drawable.ic_sf_sparkles,
                     badgeColor = colors.badgeRoyal,
-                    title = "Display & Feedback",
-                    trailingValue = if (settings.showCents) "Cents On" else "Whole",
-                    onClick = onOpenDisplayFeedback
+                    title = "Chart Animations",
+                    checked = settings.animatedCharts,
+                    onCheckedChange = { checked -> onUpdateSettings { it.copy(animatedCharts = checked) } }
+                )
+                SettingsRowDivider()
+                DimeSettingsToggleRow(
+                    iconRes = R.drawable.ic_sf_haptics,
+                    badgeColor = colors.badgeBlue,
+                    title = "Haptic Feedback",
+                    checked = settings.hapticsEnabled,
+                    onCheckedChange = { checked -> onUpdateSettings { it.copy(hapticsEnabled = checked) } }
                 )
             }
         }
 
-        // Section 3: Privacy & Data (PIN security, CSV export & data reset — 3 clean rows)
-        item(key = "section_privacy_data") {
-            val totalRecords = transactionCount + debtCount
-            DimeSettingsSection(title = "Privacy & Data") {
+        // Section 4: Entry
+        item(key = "section_entry") {
+            DimeSettingsSection(title = "Entry") {
+                DimeSettingsToggleRow(
+                    iconRes = R.drawable.ic_sf_banknote,
+                    badgeColor = colors.badgeLeaf,
+                    title = "Track Income",
+                    checked = settings.incomeTracking,
+                    onCheckedChange = { checked -> onUpdateSettings { it.copy(incomeTracking = checked) } }
+                )
+                SettingsRowDivider()
+                DimeSettingsToggleRow(
+                    iconRes = R.drawable.ic_sf_sun,
+                    badgeColor = colors.badgeOcean,
+                    title = "Show Upcoming Entries",
+                    checked = settings.showUpcomingLogs,
+                    onCheckedChange = { checked -> onUpdateSettings { it.copy(showUpcomingLogs = checked) } }
+                )
+                SettingsRowDivider()
+                DimeSettingsToggleRow(
+                    iconRes = R.drawable.ic_sf_calculator,
+                    badgeColor = colors.badgeBlue,
+                    title = "Calculator in Keypad",
+                    checked = settings.showCalculator,
+                    onCheckedChange = { checked -> onUpdateSettings { it.copy(showCalculator = checked) } }
+                )
+            }
+        }
+
+        // Section 5: Reminders
+        item(key = "section_reminders") {
+            DimeSettingsSection(title = "Reminders") {
+                DimeSettingsToggleRow(
+                    iconRes = R.drawable.ic_sf_bell,
+                    badgeColor = colors.badgeSalmon,
+                    title = "Budget Reminder",
+                    checked = settings.reminderEnabled,
+                    onCheckedChange = onToggleReminder
+                )
+                SettingsRowDivider()
+                DimeSettingsRow(
+                    iconRes = R.drawable.ic_sf_sun,
+                    badgeColor = colors.badgeBlue,
+                    title = "Reminder Time",
+                    trailingValue = if (settings.reminderRandomTime) {
+                        "Random"
+                    } else {
+                        formatReminderTime(settings.reminderHour, settings.reminderMinute)
+                    },
+                    onClick = onOpenReminderTime
+                )
+                SettingsRowDivider()
+                DimeSettingsToggleRow(
+                    iconRes = R.drawable.ic_dime_budget,
+                    badgeColor = colors.badgeApricot,
+                    title = "Budget Alerts (50/80/100%)",
+                    checked = settings.budgetAlerts,
+                    onCheckedChange = { checked ->
+                        onToggleNotificationSetting(checked) { it.copy(budgetAlerts = checked) }
+                    }
+                )
+                SettingsRowDivider()
+                DimeSettingsToggleRow(
+                    iconRes = R.drawable.ic_repeat,
+                    badgeColor = colors.badgeOcean,
+                    title = "Bill Reminders (day before)",
+                    checked = settings.billReminders,
+                    onCheckedChange = { checked ->
+                        onToggleNotificationSetting(checked) { it.copy(billReminders = checked) }
+                    }
+                )
+                SettingsRowDivider()
+                DimeSettingsToggleRow(
+                    iconRes = R.drawable.ic_sf_debt,
+                    badgeColor = colors.badgeIndigo,
+                    title = "Debt Due Reminders",
+                    checked = settings.debtReminders,
+                    onCheckedChange = { checked ->
+                        onToggleNotificationSetting(checked) { it.copy(debtReminders = checked) }
+                    }
+                )
+            }
+        }
+
+        // Section 6: Security & Widgets
+        item(key = "section_security") {
+            DimeSettingsSection(title = "Security & Widgets") {
                 DimeSettingsRow(
                     iconRes = R.drawable.ic_sf_lock,
                     badgeColor = colors.badgePeriwinkle,
                     title = "App Lock (PIN)",
-                    trailingValue = if (settings.passcode.isNotEmpty()) "PIN On" else "Off",
+                    trailingValue = if (settings.hasPasscode) "PIN On" else "Off",
                     onClick = onOpenPasscode
+                )
+                if (settings.hasPasscode) {
+                    SettingsRowDivider()
+                    DimeSettingsRow(
+                        iconRes = R.drawable.ic_sf_sun,
+                        badgeColor = colors.badgeBlue,
+                        title = "Auto-Lock",
+                        trailingValue = autoLockLabel(settings.autoLockSeconds),
+                        onClick = onOpenAutoLock
+                    )
+                    if (biometricAvailable) {
+                        SettingsRowDivider()
+                        DimeSettingsToggleRow(
+                            iconRes = R.drawable.ic_sf_lock,
+                            badgeColor = colors.badgeLeaf,
+                            title = "Unlock with Biometrics",
+                            checked = settings.biometricUnlock,
+                            onCheckedChange = { checked -> onUpdateSettings { it.copy(biometricUnlock = checked) } }
+                        )
+                    }
+                }
+                SettingsRowDivider()
+                DimeSettingsToggleRow(
+                    iconRes = R.drawable.ic_sf_cents,
+                    badgeColor = colors.badgeDustyRose,
+                    title = "Hide Amounts in Widgets",
+                    checked = settings.hideWidgetAmounts,
+                    onCheckedChange = { checked -> onUpdateSettings { it.copy(hideWidgetAmounts = checked) } }
+                )
+                SettingsRowDivider()
+                DimeSettingsRow(
+                    iconRes = R.drawable.ic_dime_insights,
+                    badgeColor = colors.badgeRoyal,
+                    title = "Insights Widget Budget",
+                    trailingValue = widgetBudgetLabel,
+                    onClick = onOpenWidgetBudget
+                )
+            }
+        }
+
+        // Section 7: Data
+        item(key = "section_privacy_data") {
+            DimeSettingsSection(title = "Data") {
+                DimeSettingsRow(
+                    iconRes = R.drawable.ic_sf_export,
+                    badgeColor = colors.badgeMint,
+                    title = "Back Up Everything",
+                    trailingValue = "JSON",
+                    onClick = onExportBackup
+                )
+                SettingsRowDivider()
+                DimeSettingsRow(
+                    iconRes = R.drawable.ic_tray,
+                    badgeColor = colors.badgeOrange,
+                    title = "Restore From Backup",
+                    onClick = onRestoreBackup
                 )
                 SettingsRowDivider()
                 DimeSettingsRow(
@@ -609,10 +1019,16 @@ private fun SettingsRootContent(
                 )
                 SettingsRowDivider()
                 DimeSettingsRow(
+                    iconRes = R.drawable.ic_tray,
+                    badgeColor = colors.badgeCoral,
+                    title = "Import CSV",
+                    onClick = onImportCsv
+                )
+                SettingsRowDivider()
+                DimeSettingsRow(
                     iconRes = R.drawable.ic_trash,
                     badgeColor = colors.badgePink,
                     title = "Erase All Data",
-                    trailingValue = if (totalRecords > 0) "$totalRecords items" else null,
                     onClick = onOpenResetConfirm
                 )
             }
@@ -786,165 +1202,6 @@ private fun SettingsCategoriesSubPage(
 }
 
 @Composable
-private fun SettingsLedgerInputSubPage(
-    settings: AppSettings,
-    navBottom: Dp,
-    onBack: () -> Unit,
-    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
-    onOpenNumberEntry: () -> Unit
-) {
-    val colors = BaryaTheme.colors
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = 20.dp,
-            end = 20.dp,
-            top = 14.dp,
-            bottom = navBottom + 96.dp
-        ),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
-    ) {
-        item(key = "ledger_header") {
-            SettingsSubPageHeader(
-                title = "Ledger & Input",
-                onBack = onBack
-            )
-        }
-
-        item(key = "ledger_rules") {
-            DimeSettingsSection(title = "Ledger Rules") {
-                DimeSettingsToggleRow(
-                    iconRes = R.drawable.ic_sf_banknote,
-                    badgeColor = colors.badgeLeaf,
-                    title = "Income Tracking",
-                    checked = settings.incomeTracking,
-                    onCheckedChange = { checked -> onUpdateSettings { it.copy(incomeTracking = checked) } }
-                )
-                SettingsRowDivider()
-                DimeSettingsToggleRow(
-                    iconRes = R.drawable.ic_sf_sun,
-                    badgeColor = colors.badgeOcean,
-                    title = "Upcoming Logs",
-                    checked = settings.showUpcomingLogs,
-                    onCheckedChange = { checked -> onUpdateSettings { it.copy(showUpcomingLogs = checked) } }
-                )
-                SettingsRowDivider()
-                DimeSettingsRow(
-                    iconRes = R.drawable.ic_calendar,
-                    badgeColor = colors.badgeApricot,
-                    title = "First Day of Week",
-                    trailingValue = if (settings.startWeekOnMonday) "Monday" else "Sunday",
-                    onClick = {
-                        onUpdateSettings { it.copy(startWeekOnMonday = !it.startWeekOnMonday) }
-                    }
-                )
-            }
-        }
-
-        item(key = "keypad_entry") {
-            DimeSettingsSection(title = "Keypad & Entry") {
-                DimeSettingsRow(
-                    iconRes = R.drawable.ic_sf_keyboard,
-                    badgeColor = colors.badgeSalmon,
-                    title = "Number Entry",
-                    trailingValue = settings.numberEntryMode.shortLabel,
-                    onClick = onOpenNumberEntry
-                )
-                SettingsRowDivider()
-                DimeSettingsToggleRow(
-                    iconRes = R.drawable.ic_sf_calculator,
-                    badgeColor = colors.badgeBlue,
-                    title = "Inline Calculator",
-                    checked = settings.showCalculator,
-                    onCheckedChange = { checked -> onUpdateSettings { it.copy(showCalculator = checked) } }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingsDisplayFeedbackSubPage(
-    settings: AppSettings,
-    navBottom: Dp,
-    onBack: () -> Unit,
-    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit
-) {
-    val colors = BaryaTheme.colors
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = 20.dp,
-            end = 20.dp,
-            top = 14.dp,
-            bottom = navBottom + 96.dp
-        ),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
-    ) {
-        item(key = "display_header") {
-            SettingsSubPageHeader(
-                title = "Display & Feedback",
-                onBack = onBack
-            )
-        }
-
-        item(key = "amount_formatting") {
-            DimeSettingsSection(title = "Amount Formatting") {
-                DimeSettingsToggleRow(
-                    iconRes = R.drawable.ic_sf_cents,
-                    badgeColor = colors.badgeDustyRose,
-                    title = "Display Cents",
-                    checked = settings.showCents,
-                    onCheckedChange = { checked -> onUpdateSettings { it.copy(showCents = checked) } }
-                )
-                SettingsRowDivider()
-                DimeSettingsToggleRow(
-                    iconRes = R.drawable.ic_sf_plusminus,
-                    badgeColor = colors.badgeCoral,
-                    title = "Display +/- Symbol",
-                    checked = settings.showPlusMinusSign,
-                    onCheckedChange = { checked -> onUpdateSettings { it.copy(showPlusMinusSign = checked) } }
-                )
-            }
-        }
-
-        item(key = "charts_motion") {
-            DimeSettingsSection(title = "Charts & Motion") {
-                DimeSettingsToggleRow(
-                    iconRes = R.drawable.ic_sf_sparkline,
-                    badgeColor = colors.badgeOrange,
-                    title = "Log Sparkline",
-                    checked = settings.showLogLineGraph,
-                    onCheckedChange = { checked -> onUpdateSettings { it.copy(showLogLineGraph = checked) } }
-                )
-                SettingsRowDivider()
-                DimeSettingsToggleRow(
-                    iconRes = R.drawable.ic_sf_sparkles,
-                    badgeColor = colors.badgeRoyal,
-                    title = "Animated Charts",
-                    checked = settings.animatedCharts,
-                    onCheckedChange = { checked -> onUpdateSettings { it.copy(animatedCharts = checked) } }
-                )
-            }
-        }
-
-        item(key = "tactile_feedback") {
-            DimeSettingsSection(title = "Tactile") {
-                DimeSettingsToggleRow(
-                    iconRes = R.drawable.ic_sf_haptics,
-                    badgeColor = colors.badgeBlue,
-                    title = "Haptic Feedback",
-                    checked = settings.hapticsEnabled,
-                    onCheckedChange = { checked -> onUpdateSettings { it.copy(hapticsEnabled = checked) } }
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun DimeSettingsSection(
     title: String,
     content: @Composable ColumnScope.() -> Unit
@@ -1089,6 +1346,87 @@ private fun DimeSettingsToggleRow(
     }
 }
 
+private fun formatReminderTime(hour: Int, minute: Int): String =
+    LocalTime.of(hour, minute).format(DateTimeFormatter.ofPattern("h:mm a", Locale.US))
+
+@Composable
+private fun ReminderTimeDialog(
+    settings: AppSettings,
+    onDismiss: () -> Unit,
+    onSave: (random: Boolean, hour: Int, minute: Int) -> Unit
+) {
+    val colors = BaryaTheme.colors
+    var random by remember { mutableStateOf(settings.reminderRandomTime) }
+    var hour by remember { mutableIntStateOf(settings.reminderHour) }
+    var minute by remember { mutableIntStateOf(settings.reminderMinute) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.primaryBackground,
+        shape = MaterialTheme.shapes.large,
+        title = { Text("Budget Reminder Time", color = colors.primaryText) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Barya will nudge you once a day to review your budget and log expenses.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.subtitleText
+                )
+                DimeSettingsToggleRow(
+                    iconRes = R.drawable.ic_sf_sparkles,
+                    badgeColor = colors.badgeMagenta,
+                    title = "Random time each day",
+                    checked = random,
+                    onCheckedChange = { random = it }
+                )
+                if (!random) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Time",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.primaryText,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { hour = (hour + 23) % 24 }) {
+                            Text("−", color = colors.primaryText, fontSize = 20.sp)
+                        }
+                        Text(
+                            text = formatReminderTime(hour, minute),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.primaryText
+                        )
+                        IconButton(onClick = { hour = (hour + 1) % 24 }) {
+                            Text("+", color = colors.primaryText, fontSize = 20.sp)
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "A random time between 9:00 AM and 8:59 PM is chosen each day, so it never feels like a chore.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.subtitleText
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(random, hour, minute) }) {
+                Text("Save", color = colors.primaryText)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = colors.primaryText)
+            }
+        }
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NewCategoryDialog(
@@ -1206,7 +1544,7 @@ fun NewCategoryDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = colors.subtitleText)
+                Text("Cancel", color = colors.primaryText)
             }
         }
     )

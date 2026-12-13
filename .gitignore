@@ -3,6 +3,7 @@
 .kotlin/
 .agents/
 /local.properties
+/keystore.properties
 /.idea/
 .DS_Store
 /build/
