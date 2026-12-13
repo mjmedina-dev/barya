@@ -3,6 +3,7 @@ package com.dime.tracker.widgets
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
+import android.os.Build
 import android.os.Bundle
 import com.dime.tracker.reminders.BaryaReminderScheduler
 import kotlinx.coroutines.CoroutineScope
@@ -29,8 +30,9 @@ abstract class BaryaWidgetProviderBase : AppWidgetProvider() {
         appWidgetId: Int,
         newOptions: Bundle
     ) {
-        // Android 12+ swaps responsive layouts itself; older launchers need a re-render of
-        // just the resized widget.
+        // Android 12+ swaps responsive RemoteViews layouts natively inside the launcher
+        // without needing a DB read + IPC round-trip on every drag/resize frame.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return
         runAsync(context) { appContext ->
             BaryaWidgetUpdater.updateAllSync(appContext, intArrayOf(appWidgetId))
         }

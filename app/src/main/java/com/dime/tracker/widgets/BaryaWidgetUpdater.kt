@@ -216,32 +216,43 @@ object BaryaWidgetUpdater {
         val p = d.palette
         val v = RemoteViews(context.packageName, quickLayout(size))
         v.setInt(android.R.id.background, "setBackgroundResource", p.card)
-        v.setInt(R.id.ql_btn_expense, "setBackgroundResource", p.primaryPill)
-        v.setInt(R.id.ql_btn_income, "setBackgroundResource", p.secondaryPill)
-        v.setInt(R.id.ql_btn_add, "setBackgroundResource", p.primaryPill)
-        v.setInt(R.id.ql_btn_add, "setColorFilter", p.onPrimary)
-        v.tint(p.subtitle, R.id.ql_label, R.id.ql_recent_title, R.id.ql_recent_empty)
+        v.tint(p.subtitle, R.id.ql_label)
         v.tint(p.textPrimary, R.id.ql_amount)
-        v.tint(p.onPrimary, R.id.ql_btn_expense)
-        v.tint(p.secondaryText, R.id.ql_btn_income)
 
         val todayEpoch = d.today.toEpochDay()
         val todaySpent = d.pastTx
             .filter { it.dateEpochDay == todayEpoch && it.type == TransactionType.EXPENSE }
             .sumOf { it.amount }
         v.setTextViewText(R.id.ql_amount, if (d.hidden) context.getString(R.string.widget_hidden_amount) else d.money(todaySpent))
-        v.setViewVisibility(R.id.ql_btn_income, if (d.settings.incomeTracking) View.VISIBLE else View.GONE)
 
-        // Recent transactions (any day), newest first, with a relative date.
+        v.click(context, android.R.id.background, LaunchShortcutAction.OPEN_LOG, 5101)
+        if (size == SizeClass.TINY) {
+            v.setInt(R.id.ql_btn_add, "setBackgroundResource", p.primaryPill)
+            v.setInt(R.id.ql_btn_add, "setColorFilter", p.onPrimary)
+            v.click(context, R.id.ql_btn_add, LaunchShortcutAction.ADD_EXPENSE, 5104)
+            return v
+        }
+
+        v.setInt(R.id.ql_btn_expense, "setBackgroundResource", p.primaryPill)
+        v.setInt(R.id.ql_btn_income, "setBackgroundResource", p.secondaryPill)
+        v.tint(p.onPrimary, R.id.ql_btn_expense)
+        v.tint(p.secondaryText, R.id.ql_btn_income)
+        v.setViewVisibility(R.id.ql_btn_income, if (d.settings.incomeTracking) View.VISIBLE else View.GONE)
+        v.click(context, R.id.ql_btn_expense, LaunchShortcutAction.ADD_EXPENSE, 5102)
+        v.click(context, R.id.ql_btn_income, LaunchShortcutAction.ADD_INCOME, 5103)
+
         val rowCount = when (size) {
             SizeClass.FULL -> 3
             SizeClass.LARGE -> 5
             else -> 0
         }
+        if (rowCount == 0) return v
+
+        v.tint(p.subtitle, R.id.ql_recent_title, R.id.ql_recent_empty)
         val recent = if (d.hidden) emptyList() else d.pastTx
             .sortedWith(compareByDescending<Transaction> { it.dateEpochDay }.thenByDescending { it.createdAtMillis })
             .take(rowCount)
-        for (i in 0 until 5) {
+        for (i in 0 until rowCount) {
             val ids = QL_ROWS[i]
             val tx = recent.getOrNull(i)
             v.setViewVisibility(ids.container, if (tx != null) View.VISIBLE else View.GONE)
@@ -257,13 +268,8 @@ object BaryaWidgetUpdater {
         }
         v.setViewVisibility(
             R.id.ql_recent_empty,
-            if (rowCount > 0 && recent.isEmpty() && !d.hidden) View.VISIBLE else View.GONE
+            if (recent.isEmpty() && !d.hidden) View.VISIBLE else View.GONE
         )
-
-        v.click(context, android.R.id.background, LaunchShortcutAction.OPEN_LOG, 5101)
-        v.click(context, R.id.ql_btn_expense, LaunchShortcutAction.ADD_EXPENSE, 5102)
-        v.click(context, R.id.ql_btn_income, LaunchShortcutAction.ADD_INCOME, 5103)
-        v.click(context, R.id.ql_btn_add, LaunchShortcutAction.ADD_EXPENSE, 5104)
         return v
     }
 
@@ -359,30 +365,32 @@ object BaryaWidgetUpdater {
             SizeClass.LARGE -> 5
             else -> 0
         }
-        val breakdown = DimeAnalytics.calculateCategoryBreakdown(d.monthTx, d.categoriesById, TransactionType.EXPENSE)
-            .take(catCount)
-        for (i in 0 until 5) {
-            val ids = IN_CATS[i]
-            val item = breakdown.getOrNull(i)
-            val showEmptyRow = i == 0 && breakdown.isEmpty() && catCount > 0
-            v.setViewVisibility(ids.container, if (item != null || showEmptyRow) View.VISIBLE else View.GONE)
-            if (showEmptyRow) {
-                v.setTextViewText(ids.emoji, "")
-                v.setTextViewText(ids.name, context.getString(R.string.widget_no_expenses))
-                v.setTextColor(ids.name, p.subtitle)
-                v.setTextViewText(ids.amount, "")
-                continue
+        if (catCount > 0) {
+            val breakdown = DimeAnalytics.calculateCategoryBreakdown(d.monthTx, d.categoriesById, TransactionType.EXPENSE)
+                .take(catCount)
+            for (i in 0 until catCount) {
+                val ids = IN_CATS[i]
+                val item = breakdown.getOrNull(i)
+                val showEmptyRow = i == 0 && breakdown.isEmpty()
+                v.setViewVisibility(ids.container, if (item != null || showEmptyRow) View.VISIBLE else View.GONE)
+                if (showEmptyRow) {
+                    v.setTextViewText(ids.emoji, "")
+                    v.setTextViewText(ids.name, context.getString(R.string.widget_no_expenses))
+                    v.setTextColor(ids.name, p.subtitle)
+                    v.setTextViewText(ids.amount, "")
+                    continue
+                }
+                if (item == null) continue
+                v.setTextViewText(ids.emoji, item.category.emoji)
+                v.setTextViewText(ids.name, item.category.name)
+                v.setTextColor(ids.name, p.textPrimary)
+                v.setTextViewText(
+                    ids.amount,
+                    if (d.hidden) "${item.percentage.roundToInt()}%"
+                    else DimeAnalytics.formatCurrency(item.totalAmount, d.currency, showCents = false)
+                )
+                v.setTextColor(ids.amount, p.textPrimary)
             }
-            if (item == null) continue
-            v.setTextViewText(ids.emoji, item.category.emoji)
-            v.setTextViewText(ids.name, item.category.name)
-            v.setTextColor(ids.name, p.textPrimary)
-            v.setTextViewText(
-                ids.amount,
-                if (d.hidden) "${item.percentage.roundToInt()}%"
-                else DimeAnalytics.formatCurrency(item.totalAmount, d.currency, showCents = false)
-            )
-            v.setTextColor(ids.amount, p.textPrimary)
         }
 
         v.click(context, android.R.id.background, LaunchShortcutAction.OPEN_INSIGHTS, 5201)

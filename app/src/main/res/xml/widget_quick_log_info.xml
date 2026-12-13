@@ -8,7 +8,7 @@
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/widget_quick_log_desc"
     android:initialLayout="@layout/widget_loading"
-    android:previewLayout="@layout/widget_quick_log"
+    android:previewLayout="@layout/widget_quick_log_preview"
     android:previewImage="@drawable/widget_preview_card"
     android:minWidth="250dp"
     android:minHeight="110dp"

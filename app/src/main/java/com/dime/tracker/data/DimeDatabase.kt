@@ -296,19 +296,28 @@ class DimeDatabase private constructor(context: Context) :
      * Returns the number of rows inserted.
      */
     @Synchronized
-    fun materializeDueRecurring(today: LocalDate = LocalDate.now()): Int = inTransaction {
-        val all = getAllTransactions()
-        val due = DimeAnalytics.findDueRecurringInstances(all, today)
-        due.forEach { insert("transactions", null, transactionValues(it, includeCreated = true)) }
+    fun materializeDueRecurring(today: LocalDate = LocalDate.now()): Int {
         val todayEpoch = today.toEpochDay()
-        val cv = ContentValues().apply { put("last_generated_epoch_day", todayEpoch) }
-        update(
-            "transactions", cv,
-            "repeat_cycle != 'NONE' AND template_id IS NULL AND date_epoch_day <= ? " +
-                "AND (last_generated_epoch_day IS NULL OR last_generated_epoch_day < ?)",
+        val hasPending = readableDatabase.rawQuery(
+            "SELECT 1 FROM transactions WHERE repeat_cycle != 'NONE' AND template_id IS NULL " +
+                "AND date_epoch_day <= ? AND (last_generated_epoch_day IS NULL OR last_generated_epoch_day < ?) LIMIT 1",
             arrayOf(todayEpoch.toString(), todayEpoch.toString())
-        )
-        due.size
+        ).use { it.moveToFirst() }
+        if (!hasPending) return 0
+
+        return inTransaction {
+            val all = getAllTransactions()
+            val due = DimeAnalytics.findDueRecurringInstances(all, today)
+            due.forEach { insert("transactions", null, transactionValues(it, includeCreated = true)) }
+            val cv = ContentValues().apply { put("last_generated_epoch_day", todayEpoch) }
+            update(
+                "transactions", cv,
+                "repeat_cycle != 'NONE' AND template_id IS NULL AND date_epoch_day <= ? " +
+                    "AND (last_generated_epoch_day IS NULL OR last_generated_epoch_day < ?)",
+                arrayOf(todayEpoch.toString(), todayEpoch.toString())
+            )
+            due.size
+        }
     }
 
     // ------------------------------------------------------------------- budgets
