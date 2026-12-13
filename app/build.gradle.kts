@@ -19,8 +19,8 @@ android {
         applicationId = "com.dime.tracker"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "2.3.0"
+        versionCode = 6
+        versionName = "3.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -50,7 +50,7 @@ android {
     signingConfigs {
         if (releaseStoreFile != null) {
             create("release") {
-                storeFile = file(releaseStoreFile)
+                storeFile = rootProject.file(releaseStoreFile)
                 storePassword = signingValue("storePassword", "BARYA_STORE_PASSWORD")
                 keyAlias = signingValue("keyAlias", "BARYA_KEY_ALIAS")
                 keyPassword = signingValue("keyPassword", "BARYA_KEY_PASSWORD")
@@ -81,7 +81,15 @@ android {
 
     packaging {
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/*.version",
+                "/META-INF/*.kotlin_module",
+                "/META-INF/androidx/**",
+                "DebugProbesKt.bin",
+                "kotlin-tooling-metadata.json",
+                "kotlin/**/*.kotlin_builtins"
+            )
         }
     }
 }
