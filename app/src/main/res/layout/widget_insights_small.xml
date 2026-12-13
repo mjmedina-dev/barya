@@ -3,7 +3,7 @@
     android:id="@android:id/background"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/bg_widget_card_light"
+    android:background="@drawable/bg_widget_card"
     android:clipToOutline="true"
     android:orientation="vertical"
     android:padding="12dp">
@@ -61,7 +61,7 @@
             android:progress="45"
             android:progressDrawable="@drawable/bg_widget_progress_over"
             android:visibility="gone" />
-        <View
+        <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1" />
@@ -69,7 +69,7 @@
             android:id="@+id/in_btn_add"
             android:layout_width="match_parent"
             android:layout_height="32dp"
-            android:background="@drawable/bg_widget_pill_primary_light"
+            android:background="@drawable/bg_widget_pill_primary"
             android:contentDescription="@string/widget_add_expense"
             android:ellipsize="end"
             android:gravity="center"

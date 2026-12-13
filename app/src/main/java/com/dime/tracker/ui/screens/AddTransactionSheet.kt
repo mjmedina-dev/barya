@@ -712,7 +712,7 @@ fun AddTransactionSheet(
             },
             text = {
                 Text(
-                    text = "This action cannot be undone.",
+                    text = "You can undo this right after deleting.",
                     color = BaryaTheme.colors.subtitleText
                 )
             },

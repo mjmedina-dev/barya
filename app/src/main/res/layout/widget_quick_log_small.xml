@@ -4,7 +4,7 @@
     android:id="@android:id/background"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/bg_widget_card_light"
+    android:background="@drawable/bg_widget_card"
     android:clipToOutline="true"
     android:orientation="vertical"
     android:padding="12dp">
@@ -42,7 +42,7 @@
             android:textStyle="bold" />
     </LinearLayout>
 
-    <View
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1" />
@@ -57,7 +57,7 @@
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
-            android:background="@drawable/bg_widget_pill_primary_light"
+            android:background="@drawable/bg_widget_pill_primary"
             android:contentDescription="@string/widget_add_expense"
             android:ellipsize="end"
             android:gravity="center"
@@ -73,7 +73,7 @@
             android:layout_height="match_parent"
             android:layout_marginStart="6dp"
             android:layout_weight="1"
-            android:background="@drawable/bg_widget_pill_income_light"
+            android:background="@drawable/bg_widget_pill_income"
             android:contentDescription="@string/widget_add_income"
             android:ellipsize="end"
             android:gravity="center"
