@@ -149,6 +149,10 @@ class DimeViewModel @JvmOverloads constructor(
         repository.addCategory(category, onCreated)
     }
 
+    fun updateCategory(category: Category) {
+        repository.updateCategory(category)
+    }
+
     fun deleteCategory(categoryId: Long, onResult: ((Boolean) -> Unit)? = null) {
         repository.deleteCategory(categoryId, onResult)
     }

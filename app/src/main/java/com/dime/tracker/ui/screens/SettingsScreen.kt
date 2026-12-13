@@ -110,6 +110,7 @@ fun SettingsScreen(
     transactionCount: Int,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onAddCategory: (Category) -> Unit,
+    onUpdateCategory: (Category) -> Unit = {},
     onDeleteCategory: (Long, ((Boolean) -> Unit)?) -> Unit,
     onExportCsv: () -> Unit,
     onResetAllData: () -> Unit,
@@ -133,6 +134,7 @@ fun SettingsScreen(
     var showThemeDialog by remember { mutableStateOf(false) }
     var showFontDialog by remember { mutableStateOf(false) }
     var showNewCategoryDialog by remember { mutableStateOf(false) }
+    var editingCategory by remember { mutableStateOf<Category?>(null) }
     var showPasscodeDialog by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
     var showReminderDialog by remember { mutableStateOf(false) }
@@ -237,6 +239,7 @@ fun SettingsScreen(
                 navBottom = navBottom,
                 onBack = { currentPage = SettingsSubPage.ROOT },
                 onOpenNewCategory = { showNewCategoryDialog = true },
+                onEditCategory = { editingCategory = it },
                 onDeleteCategory = { cat ->
                     onDeleteCategory(cat.id) { deleted ->
                         if (!deleted) {
@@ -623,6 +626,19 @@ fun SettingsScreen(
                 TextButton(onClick = { categoryDeleteError = null }) {
                     Text("OK", color = colors.primaryText)
                 }
+            }
+        )
+    }
+
+    if (editingCategory != null) {
+        val target = editingCategory!!
+        NewCategoryDialog(
+            initialType = target.type,
+            editingCategory = target,
+            onDismiss = { editingCategory = null },
+            onSave = { updated ->
+                onUpdateCategory(updated)
+                editingCategory = null
             }
         )
     }
@@ -1155,6 +1171,7 @@ private fun SettingsCategoriesSubPage(
     navBottom: Dp,
     onBack: () -> Unit,
     onOpenNewCategory: () -> Unit,
+    onEditCategory: (Category) -> Unit,
     onDeleteCategory: (Category) -> Unit
 ) {
     val colors = BaryaTheme.colors
@@ -1227,6 +1244,10 @@ private fun SettingsCategoriesSubPage(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(
+                                if (!cat.isDefault) Modifier.clickable { onEditCategory(cat) }
+                                else Modifier
+                            )
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1502,33 +1523,41 @@ private fun ReminderTimeDialog(
 @Composable
 fun NewCategoryDialog(
     initialType: TransactionType = TransactionType.EXPENSE,
+    editingCategory: Category? = null,
     onDismiss: () -> Unit,
     onSave: (Category) -> Unit
 ) {
-    var name by remember { mutableStateOf("") }
-    var type by remember { mutableStateOf(initialType) }
-    var emoji by remember { mutableStateOf(if (initialType == TransactionType.INCOME) "💰" else "🍔") }
-    var emojiField by remember { mutableStateOf(emoji) }
-    var colorHex by remember { mutableLongStateOf(DimeColorPalette.categoryColors.first()) }
+    val isEditing = editingCategory != null
+    var name by remember(editingCategory?.id) { mutableStateOf(editingCategory?.name ?: "") }
+    var type by remember(editingCategory?.id) { mutableStateOf(editingCategory?.type ?: initialType) }
+    var emoji by remember(editingCategory?.id) {
+        mutableStateOf(editingCategory?.emoji ?: if (initialType == TransactionType.INCOME) "💰" else "🍔")
+    }
+    var emojiField by remember(editingCategory?.id) { mutableStateOf(emoji) }
+    var colorHex by remember(editingCategory?.id) {
+        mutableLongStateOf(editingCategory?.colorHex ?: DimeColorPalette.categoryColors.first())
+    }
     val colors = BaryaTheme.colors
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.primaryBackground,
         shape = MaterialTheme.shapes.large,
-        title = { Text("New Category", color = colors.primaryText) },
+        title = { Text(if (isEditing) "Edit Category" else "New Category", color = colors.primaryText) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TransactionType.entries.forEach { t ->
-                        DimeChoicePill(
-                            label = t.label,
-                            isSelected = type == t,
-                            onClick = { type = t }
-                        )
+                if (!isEditing) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TransactionType.entries.forEach { t ->
+                            DimeChoicePill(
+                                label = t.label,
+                                isSelected = type == t,
+                                onClick = { type = t }
+                            )
+                        }
                     }
                 }
 
@@ -1631,17 +1660,19 @@ fun NewCategoryDialog(
                     .clickable(enabled = name.isNotBlank()) {
                         onSave(
                             Category(
+                                id = editingCategory?.id ?: 0L,
                                 name = name.trim(),
                                 emoji = emoji,
                                 colorHex = colorHex,
                                 type = type,
-                                isDefault = false
+                                isDefault = editingCategory?.isDefault ?: false,
+                                systemKey = editingCategory?.systemKey
                             )
                         )
                     }
             ) {
                 Text(
-                    text = "Create",
+                    text = if (isEditing) "Save" else "Create",
                     style = MaterialTheme.typography.labelLarge,
                     color = if (name.isNotBlank()) colors.lightIcon else colors.subtitleText,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)

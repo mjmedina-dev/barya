@@ -37,6 +37,7 @@ interface BaryaRepository {
     fun saveTransaction(tx: Transaction)
     fun deleteTransaction(txId: Long)
     fun addCategory(category: Category, onCreated: ((Long) -> Unit)? = null)
+    fun updateCategory(category: Category) = Unit
     fun deleteCategory(categoryId: Long, onResult: ((Boolean) -> Unit)? = null)
     fun saveBudget(budget: Budget)
     fun deleteBudget(budgetId: Long)
@@ -164,6 +165,14 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
             if (onCreated != null) {
                 withContext(Dispatchers.Main.immediate) { onCreated(newId) }
             }
+        }
+    }
+
+    override fun updateCategory(category: Category) {
+        ioScope.launch {
+            db.updateCategory(category)
+            _categories.value = db.getAllCategories()
+            refreshWidgets()
         }
     }
 

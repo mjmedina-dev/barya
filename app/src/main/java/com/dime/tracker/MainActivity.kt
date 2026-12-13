@@ -493,6 +493,7 @@ private fun BaryaAppScreen(
                 transactionCount = uiState.transactions.size,
                 onUpdateSettings = { updater -> viewModel.updateSettings(updater) },
                 onAddCategory = { viewModel.addCategory(it) },
+                onUpdateCategory = viewModel::updateCategory,
                 onDeleteCategory = viewModel::deleteCategory,
                 onExportCsv = {
                     scope.launch {

@@ -209,6 +209,15 @@ class DimeDatabase private constructor(context: Context) :
     fun insertCategory(category: Category): Long =
         writableDatabase.insert("categories", null, categoryValues(category))
 
+    fun updateCategory(category: Category) {
+        writableDatabase.update(
+            "categories",
+            categoryValues(category),
+            "id = ? AND system_key IS NULL",
+            arrayOf(category.id.toString())
+        )
+    }
+
     fun deleteCategory(categoryId: Long) = inTransaction {
         delete("categories", "id = ? AND system_key IS NULL", arrayOf(categoryId.toString()))
         delete("budgets", "category_id = ?", arrayOf(categoryId.toString()))
