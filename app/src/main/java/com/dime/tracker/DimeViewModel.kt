@@ -45,7 +45,8 @@ data class BaryaUiState(
     val settings: AppSettings = AppSettings(),
     val selectedPeriod: TimePeriod = TimePeriod.MONTH,
     val overallBudgetStatus: BudgetStatus? = null,
-    val categoryBudgetStatuses: List<BudgetStatus> = emptyList()
+    val categoryBudgetStatuses: List<BudgetStatus> = emptyList(),
+    val today: LocalDate = LocalDate.now()
 )
 
 class DimeViewModel @JvmOverloads constructor(
@@ -116,14 +117,15 @@ class DimeViewModel @JvmOverloads constructor(
             settings = settings,
             selectedPeriod = period,
             overallBudgetStatus = overall,
-            categoryBudgetStatuses = categoryStatuses
+            categoryBudgetStatuses = categoryStatuses,
+            today = today
         )
     }
         .flowOn(Dispatchers.Default)
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000L),
-            initialValue = BaryaUiState()
+            initialValue = BaryaUiState(settings = repository.settings.value)
         )
 
     fun selectPeriod(period: TimePeriod) {

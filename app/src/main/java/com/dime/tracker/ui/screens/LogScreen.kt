@@ -33,6 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -108,6 +109,7 @@ fun LogScreen(
     onSelectSummaryMode: (LogSummaryMode) -> Unit,
     onAddClick: () -> Unit,
     onEditTransaction: (Transaction) -> Unit,
+    today: LocalDate = LocalDate.now(),
     modifier: Modifier = Modifier
 ) {
     var searchMode by rememberSaveable { mutableStateOf(false) }
@@ -122,9 +124,14 @@ fun LogScreen(
     var showSummaryModeMenu by remember { mutableStateOf(false) }
 
     val currency = settings.currency
-    val today = LocalDate.now()
     val todayEpoch = today.toEpochDay()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    LaunchedEffect(settings.incomeTracking) {
+        if (!settings.incomeTracking && filterMode == LogFilterMode.TYPE) {
+            filterMode = LogFilterMode.ALL
+        }
+    }
 
     val effectiveMode = if (!settings.incomeTracking) {
         LogSummaryMode.TOTAL_SPENT
@@ -132,7 +139,7 @@ fun LogScreen(
         settings.logSummaryMode
     }
 
-    val periodTransactions = remember(transactions, selectedPeriod, settings.startWeekOnMonday) {
+    val periodTransactions = remember(transactions, selectedPeriod, settings.startWeekOnMonday, todayEpoch) {
         DimeAnalytics.filterByPeriod(
             transactions = transactions.filter { it.dateEpochDay <= todayEpoch },
             period = selectedPeriod,
@@ -203,8 +210,8 @@ fun LogScreen(
         }
     }
 
-    val groupedByDay = remember(visibleTransactions, filterMode) {
-        val comparator = if (filterMode == LogFilterMode.UPCOMING) {
+    val groupedByDay = remember(visibleTransactions, filterMode, searchMode) {
+        val comparator = if (!searchMode && filterMode == LogFilterMode.UPCOMING) {
             compareBy<Long> { it }
         } else {
             compareByDescending<Long> { it }
@@ -729,7 +736,8 @@ fun LogScreen(
                 }
             }
 
-            if (daySections.isEmpty()) {
+            val showingUpcomingSection = !searchMode && filterMode == LogFilterMode.ALL && settings.showUpcomingLogs && upcomingPreviews.isNotEmpty()
+            if (daySections.isEmpty() && !showingUpcomingSection) {
                 item(key = "empty_filtered", contentType = "empty") {
                     DimeEmptyState(
                         iconRes = R.drawable.ic_tray,

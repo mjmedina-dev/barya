@@ -23,18 +23,20 @@ class QuickLogTileService : TileService() {
     @SuppressLint("StartActivityAndCollapseDeprecated")
     override fun onClick() {
         super.onClick()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startActivityAndCollapse(
-                BaryaReminderScheduler.buildActivityPendingIntent(this, LaunchShortcutAction.ADD_EXPENSE, 5301)
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            startActivityAndCollapse(
-                Intent(this, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    putExtra(LaunchShortcutAction.EXTRA_KEY, LaunchShortcutAction.ADD_EXPENSE.name)
-                }
-            )
+        unlockAndRun {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startActivityAndCollapse(
+                    BaryaReminderScheduler.buildActivityPendingIntent(this, LaunchShortcutAction.ADD_EXPENSE, 5301)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                startActivityAndCollapse(
+                    Intent(this, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        putExtra(LaunchShortcutAction.EXTRA_KEY, LaunchShortcutAction.ADD_EXPENSE.name)
+                    }
+                )
+            }
         }
     }
 }

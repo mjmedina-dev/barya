@@ -17,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -140,29 +141,38 @@ fun SettingsScreen(
     val reduceMotion = LocalReducedMotion.current
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val context = LocalContext.current
+    var pendingPermissionRevert by remember { mutableStateOf<((AppSettings) -> AppSettings)?>(null) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (!granted) onUpdateSettings { it.copy(reminderEnabled = false) }
+        if (!granted) {
+            pendingPermissionRevert?.let { onUpdateSettings(it) }
+        }
+        pendingPermissionRevert = null
     }
 
-    fun requestNotificationsIfNeeded() {
+    fun requestNotificationsIfNeeded(revertOnDeny: (AppSettings) -> AppSettings) {
         BaryaReminderScheduler.ensureChannels(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !BaryaReminderScheduler.hasNotificationPermission(context)
         ) {
+            pendingPermissionRevert = revertOnDeny
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
     fun toggleReminder(enabled: Boolean) {
         onUpdateSettings { it.copy(reminderEnabled = enabled) }
-        if (enabled) requestNotificationsIfNeeded()
+        if (enabled) requestNotificationsIfNeeded { it.copy(reminderEnabled = false) }
     }
 
-    fun toggleNotificationSetting(enabled: Boolean, update: (AppSettings) -> AppSettings) {
+    fun toggleNotificationSetting(
+        enabled: Boolean,
+        update: (AppSettings) -> AppSettings,
+        revert: (AppSettings) -> AppSettings
+    ) {
         onUpdateSettings(update)
-        if (enabled) requestNotificationsIfNeeded()
+        if (enabled) requestNotificationsIfNeeded(revert)
     }
 
     BackHandler(enabled = currentPage != SettingsSubPage.ROOT) {
@@ -242,7 +252,10 @@ fun SettingsScreen(
             shape = MaterialTheme.shapes.large,
             title = { Text("Primary Currency", color = colors.primaryText) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                     CurrencyOption.entries.forEach { option ->
                         val active = option.code == settings.currencyCode
                         Row(
@@ -327,7 +340,10 @@ fun SettingsScreen(
             shape = MaterialTheme.shapes.large,
             title = { Text("Theme", color = colors.primaryText) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                     ThemeMode.entries.forEach { mode ->
                         val active = settings.themeMode == mode
                         Row(
@@ -366,7 +382,10 @@ fun SettingsScreen(
             shape = MaterialTheme.shapes.large,
             title = { Text("Typography", color = colors.primaryText) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                     AppFontChoice.entries.forEach { choice ->
                         val active = settings.appFont == choice
                         Row(
@@ -441,6 +460,10 @@ fun SettingsScreen(
                     if (settings.passcode.isNotEmpty()) {
                         TextButton(
                             onClick = {
+                                com.dime.tracker.data.SettingsStore.prefs(context).edit()
+                                    .remove(com.dime.tracker.data.SettingsStore.KEY_PIN_FAILED_ATTEMPTS)
+                                    .remove(com.dime.tracker.data.SettingsStore.KEY_PIN_LOCKOUT_UNTIL)
+                                    .apply()
                                 onUpdateSettings { it.copy(passcode = "", biometricUnlock = false) }
                                 showPasscodeDialog = false
                             }
@@ -507,7 +530,10 @@ fun SettingsScreen(
             shape = MaterialTheme.shapes.large,
             title = { Text("First Day of Week", color = colors.primaryText) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                     listOf(true to "Monday", false to "Sunday").forEach { (isMonday, label) ->
                         val active = settings.startWeekOnMonday == isMonday
                         Row(
@@ -674,7 +700,10 @@ private fun <T> SettingsChoiceDialog(
         shape = MaterialTheme.shapes.large,
         title = { Text(title, color = colors.primaryText) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 options.forEach { (value, label) ->
                     val active = value == selected
                     Row(
@@ -725,7 +754,7 @@ private fun SettingsRootContent(
     onToggleReminder: (Boolean) -> Unit,
     onOpenReminderTime: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
-    onToggleNotificationSetting: (Boolean, (AppSettings) -> AppSettings) -> Unit,
+    onToggleNotificationSetting: (Boolean, (AppSettings) -> AppSettings, (AppSettings) -> AppSettings) -> Unit,
     biometricAvailable: Boolean,
     widgetBudgetLabel: String,
     onOpenAutoLock: () -> Unit,
@@ -917,7 +946,11 @@ private fun SettingsRootContent(
                     title = "Budget Alerts (50/80/100%)",
                     checked = settings.budgetAlerts,
                     onCheckedChange = { checked ->
-                        onToggleNotificationSetting(checked) { it.copy(budgetAlerts = checked) }
+                        onToggleNotificationSetting(
+                            checked,
+                            { it.copy(budgetAlerts = checked) },
+                            { it.copy(budgetAlerts = false) }
+                        )
                     }
                 )
                 SettingsRowDivider()
@@ -927,7 +960,11 @@ private fun SettingsRootContent(
                     title = "Bill Reminders (day before)",
                     checked = settings.billReminders,
                     onCheckedChange = { checked ->
-                        onToggleNotificationSetting(checked) { it.copy(billReminders = checked) }
+                        onToggleNotificationSetting(
+                            checked,
+                            { it.copy(billReminders = checked) },
+                            { it.copy(billReminders = false) }
+                        )
                     }
                 )
                 SettingsRowDivider()
@@ -937,7 +974,11 @@ private fun SettingsRootContent(
                     title = "Debt Due Reminders",
                     checked = settings.debtReminders,
                     onCheckedChange = { checked ->
-                        onToggleNotificationSetting(checked) { it.copy(debtReminders = checked) }
+                        onToggleNotificationSetting(
+                            checked,
+                            { it.copy(debtReminders = checked) },
+                            { it.copy(debtReminders = false) }
+                        )
                     }
                 )
             }
@@ -1393,7 +1434,11 @@ private fun ReminderTimeDialog(
                             color = colors.primaryText,
                             modifier = Modifier.weight(1f)
                         )
-                        IconButton(onClick = { hour = (hour + 23) % 24 }) {
+                        IconButton(onClick = {
+                            val total = (hour * 60 + minute - 15 + 1440) % 1440
+                            hour = total / 60
+                            minute = (total % 60) / 15 * 15
+                        }) {
                             Text("−", color = colors.primaryText, fontSize = 20.sp)
                         }
                         Text(
@@ -1401,7 +1446,11 @@ private fun ReminderTimeDialog(
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.primaryText
                         )
-                        IconButton(onClick = { hour = (hour + 1) % 24 }) {
+                        IconButton(onClick = {
+                            val total = (hour * 60 + minute + 15) % 1440
+                            hour = total / 60
+                            minute = (total % 60) / 15 * 15
+                        }) {
                             Text("+", color = colors.primaryText, fontSize = 20.sp)
                         }
                     }

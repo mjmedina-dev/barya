@@ -111,13 +111,15 @@ class MainActivity : FragmentActivity() {
     private val pendingShortcut = mutableStateOf<LaunchShortcutAction?>(null)
     private val locked = mutableStateOf(true)
     private var backgroundedAtElapsed = 0L
+    private var suppressNextAutoLock = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestHighRefreshRateDisplayMode()
         enableEdgeToEdge()
-        // Rotation keeps the unlocked state; a cold start (process death) always locks.
-        locked.value = savedInstanceState?.getBoolean(STATE_LOCKED, true) ?: true
+        // Rotation keeps the unlocked state; a cold start locks only if a PIN is actually set.
+        val hasPin = viewModel.uiState.value.settings.hasPasscode
+        locked.value = savedInstanceState?.getBoolean(STATE_LOCKED, hasPin) ?: hasPin
         if (savedInstanceState == null) {
             pendingShortcut.value = consumeShortcut(intent)
             lifecycleScope.launch(Dispatchers.IO) {
@@ -131,6 +133,7 @@ class MainActivity : FragmentActivity() {
                 viewModel = viewModel,
                 locked = locked.value,
                 onUnlocked = { locked.value = false },
+                onSuppressNextAutoLock = { suppressNextAutoLock = true },
                 biometricAvailable = isBiometricAvailable(),
                 onRequestBiometric = ::showBiometricPrompt,
                 pendingShortcut = pendingShortcut.value,
@@ -146,7 +149,10 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (backgroundedAtElapsed > 0L) {
+        if (suppressNextAutoLock) {
+            suppressNextAutoLock = false
+            backgroundedAtElapsed = 0L
+        } else if (backgroundedAtElapsed > 0L) {
             val away = SystemClock.elapsedRealtime() - backgroundedAtElapsed
             val settings = viewModel.uiState.value.settings
             if (settings.hasPasscode && away >= settings.autoLockSeconds * 1000L) {
@@ -243,12 +249,17 @@ private fun BaryaAppRoute(
     viewModel: DimeViewModel,
     locked: Boolean,
     onUnlocked: () -> Unit,
+    onSuppressNextAutoLock: () -> Unit,
     biometricAvailable: Boolean,
     onRequestBiometric: () -> Unit,
     pendingShortcut: LaunchShortcutAction?,
     onShortcutConsumed: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(uiState.settings.hasPasscode) {
+        if (!uiState.settings.hasPasscode) onUnlocked()
+    }
 
     DimeTheme(
         themeMode = uiState.settings.themeMode,
@@ -259,6 +270,7 @@ private fun BaryaAppRoute(
             viewModel = viewModel,
             locked = locked,
             onUnlocked = onUnlocked,
+            onSuppressNextAutoLock = onSuppressNextAutoLock,
             biometricAvailable = biometricAvailable,
             onRequestBiometric = onRequestBiometric,
             pendingShortcut = pendingShortcut,
@@ -273,6 +285,7 @@ private fun BaryaAppScreen(
     viewModel: DimeViewModel,
     locked: Boolean,
     onUnlocked: () -> Unit,
+    onSuppressNextAutoLock: () -> Unit,
     biometricAvailable: Boolean,
     onRequestBiometric: () -> Unit,
     pendingShortcut: LaunchShortcutAction?,
@@ -304,7 +317,7 @@ private fun BaryaAppScreen(
             val result = runCatching {
                 val json = viewModel.buildBackupJson()
                 withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(json.toByteArray()) }
+                    context.contentResolver.openOutputStream(uri, "w")!!.use { it.write(json.toByteArray()) }
                 }
             }
             snack(if (result.isSuccess) "Backup saved" else "Backup failed: ${result.exceptionOrNull()?.message}")
@@ -423,6 +436,7 @@ private fun BaryaAppScreen(
                     editingTransactionId = tx.id
                     showTransactionSheet = true
                 },
+                today = uiState.today,
                 modifier = pageModifier
             )
 
@@ -436,6 +450,7 @@ private fun BaryaAppScreen(
                     editingTransactionId = tx.id
                     showTransactionSheet = true
                 },
+                today = uiState.today,
                 modifier = pageModifier
             )
 
@@ -453,6 +468,8 @@ private fun BaryaAppScreen(
                 onReopenDebt = viewModel::reopenDebt,
                 onDeleteDebt = viewModel::deleteDebt,
                 openNewBudgetSignal = openNewBudgetSignal,
+                onConsumeNewBudgetSignal = { openNewBudgetSignal = 0 },
+                today = uiState.today,
                 modifier = pageModifier
             )
 
@@ -490,21 +507,36 @@ private fun BaryaAppScreen(
                                 }
                             }
                         }
-                        context.startActivity(Intent.createChooser(shareIntent, "Export Barya CSV"))
+                        onSuppressNextAutoLock()
+                        runCatching {
+                            context.startActivity(Intent.createChooser(shareIntent, "Export Barya CSV"))
+                        }.onFailure {
+                            snack("No app available to share CSV")
+                        }
                     }
                 },
                 onResetAllData = viewModel::clearAllData,
                 modifier = pageModifier,
                 widgetBudgetChoices = remember(uiState.budgets, uiState.categoriesById) {
-                    uiState.budgets.map { b ->
-                        b.id to (b.categoryId?.let { id -> uiState.categoriesById[id]?.let { "${it.emoji} ${it.name}" } }
-                            ?: "Overall")
-                    }
+                    uiState.budgets
+                        .filter { it.categoryId != null }
+                        .map { b ->
+                            b.id to (uiState.categoriesById[b.categoryId]?.let { "${it.emoji} ${it.name}" } ?: "Category")
+                        }
                 },
                 biometricAvailable = biometricAvailable,
-                onExportBackup = { backupLauncher.launch("barya-backup-${LocalDate.now()}.json") },
-                onRestoreBackup = { restoreLauncher.launch(arrayOf("application/json", "application/octet-stream", "*/*")) },
-                onImportCsv = { csvImportLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*")) }
+                onExportBackup = {
+                    onSuppressNextAutoLock()
+                    backupLauncher.launch("barya-backup-${LocalDate.now()}.json")
+                },
+                onRestoreBackup = {
+                    onSuppressNextAutoLock()
+                    restoreLauncher.launch(arrayOf("application/json", "application/octet-stream", "*/*"))
+                },
+                onImportCsv = {
+                    onSuppressNextAutoLock()
+                    csvImportLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*"))
+                }
             )
         }
 

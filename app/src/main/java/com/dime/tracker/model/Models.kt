@@ -503,7 +503,7 @@ object DimeAnalytics {
         )
 
         return filtered
-            .groupBy { it.categoryId }
+            .groupBy { categoriesById[it.categoryId]?.id ?: fallback.id }
             .map { (catId, list) ->
                 val cat = categoriesById[catId] ?: fallback
                 val sum = list.sumOf { it.amount }

@@ -129,6 +129,8 @@ fun BudgetsScreen(
     onReopenDebt: (Debt) -> Unit,
     onDeleteDebt: (Long) -> Unit,
     openNewBudgetSignal: Int = 0,
+    onConsumeNewBudgetSignal: () -> Unit = {},
+    today: LocalDate = LocalDate.now(),
     modifier: Modifier = Modifier
 ) {
     var activeSection by rememberSaveable { mutableStateOf(PlanSection.BUDGETS) }
@@ -145,7 +147,7 @@ fun BudgetsScreen(
 
     val currency = settings.currency
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val todayEpoch = remember { LocalDate.now().toEpochDay() }
+    val todayEpoch = today.toEpochDay()
     val context = LocalContext.current
 
     val allBudgets = remember(overallBudgetStatus, categoryBudgetStatuses) {
@@ -201,13 +203,8 @@ fun BudgetsScreen(
     LaunchedEffect(openNewBudgetSignal) {
         if (openNewBudgetSignal > 0) {
             activeSection = PlanSection.BUDGETS
-            val existing = overallBudgetStatus?.budget
-            if (existing != null) {
-                editingBudget = existing
-                showBudgetDialog = true
-            } else {
-                openNewBudget()
-            }
+            openNewBudget()
+            onConsumeNewBudgetSignal()
         }
     }
 
@@ -527,11 +524,19 @@ private fun BudgetsContent(
                         currency,
                         showCents = false
                     )
+                    val scheduledSuffix = if (overallBudgetStatus.scheduled > 0.005) {
+                        val schedStr = DimeAnalytics.formatCurrency(
+                            overallBudgetStatus.scheduled,
+                            currency,
+                            showCents = false
+                        )
+                        " · $schedStr scheduled"
+                    } else ""
                     Text(
                         text = if (overallBudgetStatus.isOverBudget) {
-                            "$spentStr of $limitStr spent"
+                            "$spentStr of $limitStr spent$scheduledSuffix"
                         } else {
-                            "$safeStr/day · $spentStr of $limitStr spent"
+                            "$safeStr/day · $spentStr of $limitStr spent$scheduledSuffix"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = BaryaTheme.colors.subtitleText
@@ -1771,7 +1776,12 @@ private fun BudgetEditorDialog(
                         label = "Overall",
                         isSelected = selectedCategoryId == null,
                         onClick = {
-                            if (hasOverallBudget) takenCategoryHint = true else selectedCategoryId = null
+                            if (hasOverallBudget) {
+                                takenCategoryHint = true
+                            } else {
+                                takenCategoryHint = false
+                                selectedCategoryId = null
+                            }
                         }
                     )
                     expenseCategories.filter { it.type == TransactionType.EXPENSE }.forEach { cat ->
@@ -1782,6 +1792,7 @@ private fun BudgetEditorDialog(
                                 if (cat.id in takenCategoryIds) {
                                     takenCategoryHint = true
                                 } else {
+                                    takenCategoryHint = false
                                     selectedCategoryId = cat.id
                                 }
                             }

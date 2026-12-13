@@ -71,6 +71,7 @@ fun InsightsScreen(
     onSelectPeriod: (TimePeriod) -> Unit,
     settings: AppSettings,
     onEditTransaction: (Transaction) -> Unit,
+    today: LocalDate = LocalDate.now(),
     modifier: Modifier = Modifier
 ) {
     var activeType by rememberSaveable { mutableStateOf(TransactionType.EXPENSE) }
@@ -80,7 +81,6 @@ fun InsightsScreen(
     val effectiveType = if (!settings.incomeTracking) TransactionType.EXPENSE else activeType
     val effectivePeriod = if (selectedPeriod == TimePeriod.TODAY) TimePeriod.MONTH else selectedPeriod
     val currency = settings.currency
-    val today = LocalDate.now()
     val todayEpoch = today.toEpochDay()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
@@ -88,7 +88,7 @@ fun InsightsScreen(
         transactions.filter { it.dateEpochDay <= todayEpoch }
     }
 
-    val periodTransactions = remember(pastTransactions, effectivePeriod, settings.startWeekOnMonday, periodOffset) {
+    val periodTransactions = remember(pastTransactions, effectivePeriod, settings.startWeekOnMonday, periodOffset, todayEpoch) {
         DimeAnalytics.filterByPeriod(
             transactions = pastTransactions,
             period = effectivePeriod,
@@ -102,7 +102,7 @@ fun InsightsScreen(
         DimeAnalytics.calculateCategoryBreakdown(periodTransactions, categoriesById, effectiveType)
     }
 
-    val trendBars = remember(pastTransactions, effectivePeriod, settings.startWeekOnMonday, periodOffset) {
+    val trendBars = remember(pastTransactions, effectivePeriod, settings.startWeekOnMonday, periodOffset, todayEpoch) {
         DimeAnalytics.calculateTrendBars(
             allTransactions = pastTransactions,
             period = effectivePeriod,
@@ -114,7 +114,7 @@ fun InsightsScreen(
 
     val totalForType = remember(breakdown) { breakdown.sumOf { it.totalAmount } }
 
-    val elapsedDays = remember(effectivePeriod, periodTransactions, settings.startWeekOnMonday, periodOffset) {
+    val elapsedDays = remember(effectivePeriod, periodTransactions, settings.startWeekOnMonday, periodOffset, todayEpoch) {
         val range = DimeAnalytics.periodRange(effectivePeriod, today, settings.startWeekOnMonday, periodOffset)
         if (range != null) {
             val effectiveEnd = if (periodOffset == 0 && today < range.second) today else range.second
@@ -133,7 +133,7 @@ fun InsightsScreen(
             .take(3)
     }
 
-    val stepperTitle = remember(effectivePeriod, settings.startWeekOnMonday, periodOffset) {
+    val stepperTitle = remember(effectivePeriod, settings.startWeekOnMonday, periodOffset, todayEpoch) {
         DimeAnalytics.formatPeriodStepperTitle(
             period = effectivePeriod,
             referenceDate = today,
