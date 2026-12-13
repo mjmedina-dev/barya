@@ -6,7 +6,7 @@
     android:background="@drawable/bg_widget_card"
     android:clipToOutline="true"
     android:orientation="vertical"
-    android:padding="14dp">
+    android:padding="12dp">
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="26dp"
@@ -37,9 +37,9 @@
         <TextView
             android:id="@+id/in_hero"
             android:layout_width="match_parent"
-            android:layout_height="36dp"
+            android:layout_height="30dp"
             android:layout_marginTop="2dp"
-            android:autoSizeMaxTextSize="30sp"
+            android:autoSizeMaxTextSize="26sp"
             android:autoSizeMinTextSize="13sp"
             android:autoSizeTextType="uniform"
             android:includeFontPadding="false"
@@ -51,8 +51,8 @@
             android:id="@+id/in_progress"
             style="?android:attr/progressBarStyleHorizontal"
             android:layout_width="match_parent"
-            android:layout_height="7dp"
-            android:layout_marginTop="6dp"
+            android:layout_height="6dp"
+            android:layout_marginTop="4dp"
             android:max="100"
             android:progress="45"
             android:progressDrawable="@drawable/bg_widget_progress"
@@ -61,8 +61,8 @@
             android:id="@+id/in_progress_ahead"
             style="?android:attr/progressBarStyleHorizontal"
             android:layout_width="match_parent"
-            android:layout_height="7dp"
-            android:layout_marginTop="6dp"
+            android:layout_height="6dp"
+            android:layout_marginTop="4dp"
             android:max="100"
             android:progress="45"
             android:progressDrawable="@drawable/bg_widget_progress_ahead"
@@ -71,8 +71,8 @@
             android:id="@+id/in_progress_over"
             style="?android:attr/progressBarStyleHorizontal"
             android:layout_width="match_parent"
-            android:layout_height="7dp"
-            android:layout_marginTop="6dp"
+            android:layout_height="6dp"
+            android:layout_marginTop="4dp"
             android:max="100"
             android:progress="45"
             android:progressDrawable="@drawable/bg_widget_progress_over"
@@ -87,7 +87,7 @@
             android:text="Overall · ₱312/day · 18d left"
             android:textColor="@color/widget_subtitle"
             android:textSize="11sp"
-            android:layout_marginTop="6dp" />
+            android:layout_marginTop="4dp" />
         <TextView
             android:id="@+id/in_extra"
             android:layout_width="match_parent"
@@ -102,7 +102,7 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="12dp"
+        android:layout_marginTop="8dp"
         android:layout_weight="1"
         android:orientation="vertical">
 
@@ -121,7 +121,7 @@
             android:id="@+id/in_cat_1"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="9dp"
+            android:layout_marginTop="5dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:visibility="gone">
@@ -162,7 +162,7 @@
             android:id="@+id/in_cat_2"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="9dp"
+            android:layout_marginTop="5dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:visibility="gone">
@@ -203,7 +203,7 @@
             android:id="@+id/in_cat_3"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="9dp"
+            android:layout_marginTop="5dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:visibility="gone">
@@ -244,7 +244,7 @@
             android:id="@+id/in_cat_4"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="9dp"
+            android:layout_marginTop="5dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:visibility="gone">
@@ -285,7 +285,7 @@
             android:id="@+id/in_cat_5"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="9dp"
+            android:layout_marginTop="5dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:visibility="gone">
