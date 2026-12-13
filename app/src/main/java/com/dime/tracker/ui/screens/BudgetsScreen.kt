@@ -524,6 +524,14 @@ private fun BudgetsContent(
                         currency,
                         showCents = false
                     )
+                    val lentSuffix = if (overallBudgetStatus.lentOut > 0.005) {
+                        val lentStr = DimeAnalytics.formatCurrency(
+                            overallBudgetStatus.lentOut,
+                            currency,
+                            showCents = false
+                        )
+                        " · $lentStr lent"
+                    } else ""
                     val scheduledSuffix = if (overallBudgetStatus.scheduled > 0.005) {
                         val schedStr = DimeAnalytics.formatCurrency(
                             overallBudgetStatus.scheduled,
@@ -534,9 +542,9 @@ private fun BudgetsContent(
                     } else ""
                     Text(
                         text = if (overallBudgetStatus.isOverBudget) {
-                            "$spentStr of $limitStr spent$scheduledSuffix"
+                            "$spentStr of $limitStr spent$lentSuffix$scheduledSuffix"
                         } else {
-                            "$safeStr/day · $spentStr of $limitStr spent$scheduledSuffix"
+                            "$safeStr/day · $spentStr of $limitStr spent$lentSuffix$scheduledSuffix"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = BaryaTheme.colors.subtitleText

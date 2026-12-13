@@ -10,6 +10,7 @@ import com.dime.tracker.data.SettingsStore
 import com.dime.tracker.model.AppSettings
 import com.dime.tracker.model.Budget
 import com.dime.tracker.model.Category
+import com.dime.tracker.model.Debt
 import com.dime.tracker.model.DebtDirection
 import com.dime.tracker.model.DimeAnalytics
 import com.dime.tracker.model.LaunchShortcutAction
@@ -40,13 +41,14 @@ object BaryaAlerts {
         budgets: List<Budget>,
         transactions: List<Transaction>,
         categoriesById: Map<Long, Category>,
-        today: LocalDate = LocalDate.now()
+        today: LocalDate = LocalDate.now(),
+        debts: List<Debt> = emptyList()
     ) {
         if (!settings.budgetAlerts || budgets.isEmpty()) return
         val prefs = SettingsStore.prefs(context)
         budgets.forEach { budget ->
             val status = DimeAnalytics.calculateBudgetStatus(
-                budget, transactions, categoriesById, today, settings.startWeekOnMonday
+                budget, transactions, categoriesById, today, settings.startWeekOnMonday, debts
             )
             val level = DimeAnalytics.budgetAlertLevel(status.progressRatio) ?: return@forEach
             val key = "${SettingsStore.KEY_ALERTED_PREFIX}${budget.id}_${status.cycleStart.toEpochDay()}"
@@ -99,6 +101,7 @@ object BaryaAlerts {
         val budgets = db.getAllBudgets()
         val categoriesById = db.getAllCategories().associateBy { it.id }
         val transactions = db.getAllTransactions()
+        val debts = db.getAllDebts()
         val currency = settings.currency
 
         val (title, body, tapAction) = if (budgets.isEmpty()) {
@@ -111,7 +114,7 @@ object BaryaAlerts {
             val primary = budgets.firstOrNull { it.id == settings.widgetBudgetId }
                 ?: budgets.firstOrNull { it.categoryId == null } ?: budgets.first()
             val status = DimeAnalytics.calculateBudgetStatus(
-                primary, transactions, categoriesById, LocalDate.now(), settings.startWeekOnMonday
+                primary, transactions, categoriesById, LocalDate.now(), settings.startWeekOnMonday, debts
             )
             val budgetName = status.category?.name ?: context.getString(R.string.budget_overall)
             val rem = DimeAnalytics.formatCurrency(abs(status.remaining), currency, settings.showCents)

@@ -1508,6 +1508,7 @@ fun NewCategoryDialog(
     var name by remember { mutableStateOf("") }
     var type by remember { mutableStateOf(initialType) }
     var emoji by remember { mutableStateOf(if (initialType == TransactionType.INCOME) "💰" else "🍔") }
+    var emojiField by remember { mutableStateOf(emoji) }
     var colorHex by remember { mutableLongStateOf(DimeColorPalette.categoryColors.first()) }
     val colors = BaryaTheme.colors
 
@@ -1547,9 +1548,17 @@ fun NewCategoryDialog(
                 }
 
                 OutlinedTextField(
-                    value = emoji,
+                    value = emojiField,
                     onValueChange = { raw ->
-                        DimeColorPalette.extractLastGrapheme(raw)?.let { emoji = it }
+                        if (raw.isEmpty()) {
+                            emojiField = ""
+                        } else {
+                            val picked = DimeColorPalette.extractNewEmoji(emojiField, raw)
+                            if (picked != null) {
+                                emoji = picked
+                                emojiField = picked
+                            }
+                        }
                     },
                     label = { Text("Emoji (tap to pick from keyboard)") },
                     singleLine = true,
@@ -1578,7 +1587,10 @@ fun NewCategoryDialog(
                                             if (emoji == candidate) colors.darkBackground
                                             else colors.secondaryBackground
                                         )
-                                        .clickable { emoji = candidate },
+                                        .clickable {
+                                            emoji = candidate
+                                            emojiField = candidate
+                                        },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(text = candidate, fontSize = 18.sp)

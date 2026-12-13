@@ -24,6 +24,7 @@ import com.dime.tracker.model.AppSettings
 import com.dime.tracker.model.Budget
 import com.dime.tracker.model.BudgetStatus
 import com.dime.tracker.model.Category
+import com.dime.tracker.model.Debt
 import com.dime.tracker.model.DimeAnalytics
 import com.dime.tracker.model.LaunchShortcutAction
 import com.dime.tracker.model.ThemeMode
@@ -165,6 +166,7 @@ object BaryaWidgetUpdater {
             transactions = db.getAllTransactions(),
             categoriesById = db.getAllCategories().associateBy { it.id },
             budgets = db.getAllBudgets(),
+            debts = db.getAllDebts(),
             today = today
         )
 
@@ -209,6 +211,7 @@ object BaryaWidgetUpdater {
         val transactions: List<Transaction>,
         val categoriesById: Map<Long, Category>,
         val budgets: List<Budget>,
+        val debts: List<Debt>,
         val today: LocalDate
     ) {
         val currency = settings.currency
@@ -222,7 +225,9 @@ object BaryaWidgetUpdater {
         }
         val budgetStatus: BudgetStatus? by lazy {
             selectedBudget?.let {
-                DimeAnalytics.calculateBudgetStatus(it, transactions, categoriesById, today, settings.startWeekOnMonday)
+                DimeAnalytics.calculateBudgetStatus(
+                    it, transactions, categoriesById, today, settings.startWeekOnMonday, debts
+                )
             }
         }
         val monthTx: List<Transaction> by lazy {

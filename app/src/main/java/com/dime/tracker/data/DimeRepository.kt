@@ -118,7 +118,8 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
                     settings = _settings.value,
                     budgets = _budgets.value,
                     transactions = _transactions.value,
-                    categoriesById = _categories.value.associateBy { it.id }
+                    categoriesById = _categories.value.associateBy { it.id },
+                    debts = _debts.value
                 )
             }
             refreshWidgets()
@@ -207,6 +208,7 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
         ioScope.launch {
             if (debt.id == 0L) db.insertDebt(debt) else db.updateDebt(debt)
             _debts.value = db.getAllDebts()
+            refreshWidgets()
         }
     }
 
@@ -214,6 +216,7 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
         ioScope.launch {
             db.deleteDebt(debtId)
             _debts.value = db.getAllDebts()
+            refreshWidgets()
         }
     }
 

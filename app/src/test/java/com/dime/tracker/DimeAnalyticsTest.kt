@@ -571,5 +571,38 @@ class DimeAnalyticsTest {
         assertEquals("🏋️", com.dime.tracker.model.DimeColorPalette.extractLastGrapheme("🍔🏋️"))
         assertEquals("🇵🇭", com.dime.tracker.model.DimeColorPalette.extractLastGrapheme("🇵🇭"))
         assertNull(com.dime.tracker.model.DimeColorPalette.extractLastGrapheme("   "))
+        // Cursor before existing emoji (e.g. "🌮🍔") or after ("🍔🌮") both pick the NEW emoji
+        assertEquals("🌮", com.dime.tracker.model.DimeColorPalette.extractNewEmoji("🍔", "🌮🍔"))
+        assertEquals("🌮", com.dime.tracker.model.DimeColorPalette.extractNewEmoji("🍔", "🍔🌮"))
+        assertEquals("🫠", com.dime.tracker.model.DimeColorPalette.extractNewEmoji("🍔", "🫠"))
+    }
+
+    @Test
+    fun overallBudget_deductsOwedToMeDebtsAndRestoresWhenSettled() {
+        val today = LocalDate.of(2026, 12, 13)
+        val txs = listOf(
+            Transaction(id = 1, amount = 273.0, note = "Lunch", categoryId = 1L, type = TransactionType.EXPENSE, dateEpochDay = today.toEpochDay())
+        )
+        val overall = Budget(id = 1L, categoryId = null, limitAmount = 3456.0, period = BudgetPeriod.MONTHLY)
+        val activeLent = Debt(id = 1L, personName = "Yue", note = "Food", totalAmount = 114.0, paidAmount = 0.0, direction = DebtDirection.OWED_TO_ME)
+        val iOwe = Debt(id = 2L, personName = "Bea", note = "Ticket", totalAmount = 500.0, paidAmount = 0.0, direction = DebtDirection.I_OWE)
+
+        // Active OWED_TO_ME deducts ₱114 from budget left; I_OWE does not
+        val withLent = DimeAnalytics.calculateBudgetStatus(overall, txs, categoriesById, today, allDebts = listOf(activeLent, iOwe))
+        assertEquals(114.0, withLent.lentOut, 0.01)
+        assertEquals(387.0, withLent.spent, 0.01)
+        assertEquals(3069.0, withLent.remaining, 0.01)
+
+        // Partial repayment of ₱40 adds ₱40 back to budget left
+        val partial = DimeAnalytics.applyDebtPayment(activeLent, 40.0)
+        val afterPartial = DimeAnalytics.calculateBudgetStatus(overall, txs, categoriesById, today, allDebts = listOf(partial, iOwe))
+        assertEquals(74.0, afterPartial.lentOut, 0.01)
+        assertEquals(3109.0, afterPartial.remaining, 0.01)
+
+        // Full settlement adds the rest back to budget left
+        val settled = DimeAnalytics.applyDebtPayment(partial, 74.0)
+        val afterSettled = DimeAnalytics.calculateBudgetStatus(overall, txs, categoriesById, today, allDebts = listOf(settled, iOwe))
+        assertEquals(0.0, afterSettled.lentOut, 0.01)
+        assertEquals(3183.0, afterSettled.remaining, 0.01)
     }
 }

@@ -98,7 +98,8 @@ class DimeViewModel @JvmOverloads constructor(
                 allTransactions = transactions,
                 categoriesById = catMap,
                 referenceDate = today,
-                startWeekOnMonday = settings.startWeekOnMonday
+                startWeekOnMonday = settings.startWeekOnMonday,
+                allDebts = debts
             )
         }
 

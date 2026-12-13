@@ -322,7 +322,9 @@ data class BudgetStatus(
     val cycleEnd: LocalDate,
     val cycleRangeLabel: String,
     /** Expenses dated after the reference date but inside this cycle (not counted as spent). */
-    val scheduled: Double = 0.0
+    val scheduled: Double = 0.0,
+    /** Unsettled money currently lent out (OWED_TO_ME) deducted from an overall budget. */
+    val lentOut: Double = 0.0
 )
 
 /**
@@ -375,17 +377,43 @@ object DimeColorPalette {
         "🎓", "👶", "❤️", "🐾", "🐶", "🐱", "🌱", "🎁", "⛪", "📦", "📌", "⭐"
     )
 
+    /**
+     * Extracts the newly entered emoji/grapheme when [next] replaces [previous], regardless of
+     * whether the keyboard inserted before or after [previous]. Uses Android ICU BreakIterator
+     * on device so all modern Unicode/ZWJ/skin-tone/flag emojis stay intact.
+     */
+    fun extractNewEmoji(previous: String, next: String): String? {
+        val cleaned = next.trim()
+        if (cleaned.isEmpty()) return null
+        val diff = when {
+            previous.isNotEmpty() && cleaned.startsWith(previous) && cleaned.length > previous.length ->
+                cleaned.removePrefix(previous).trim()
+            previous.isNotEmpty() && cleaned.endsWith(previous) && cleaned.length > previous.length ->
+                cleaned.removeSuffix(previous).trim()
+            else -> cleaned
+        }
+        return extractLastGrapheme(diff.ifEmpty { cleaned })
+    }
+
     /** Extracts the last user-perceived character (handles multi-codepoint ZWJ/skin-tone/flag emojis). */
     fun extractLastGrapheme(input: String): String? {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return null
-        val bi = java.text.BreakIterator.getCharacterInstance()
-        bi.setText(trimmed)
-        val end = bi.last()
-        val start = bi.previous()
-        return if (start != java.text.BreakIterator.DONE && end > start) {
-            trimmed.substring(start, end)
-        } else null
+        return try {
+            val bi = android.icu.text.BreakIterator.getCharacterInstance()
+            bi.setText(trimmed)
+            val end = bi.last()
+            val start = bi.previous()
+            if (start != android.icu.text.BreakIterator.DONE && end > start) trimmed.substring(start, end)
+            else trimmed
+        } catch (_: Throwable) {
+            val bi = java.text.BreakIterator.getCharacterInstance()
+            bi.setText(trimmed)
+            val end = bi.last()
+            val start = bi.previous()
+            if (start != java.text.BreakIterator.DONE && end > start) trimmed.substring(start, end)
+            else trimmed
+        }
     }
 
     val debtEmojis: List<String> = listOf(
@@ -750,7 +778,8 @@ object DimeAnalytics {
         allTransactions: List<Transaction>,
         categoriesById: Map<Long, Category>,
         referenceDate: LocalDate = LocalDate.now(),
-        startWeekOnMonday: Boolean = true
+        startWeekOnMonday: Boolean = true,
+        allDebts: List<Debt> = emptyList()
     ): BudgetStatus {
         val (start, end) = budgetCycleRange(
             period = budget.period,
@@ -772,14 +801,22 @@ object DimeAnalytics {
                 if (budget.categoryId != null) {
                     tx.categoryId == budget.categoryId
                 } else {
-                    // Lending money is not "spending": keep loan transfers out of the overall budget.
+                    // Loan transactions are accounted for via unsettled OWED_TO_ME debts below
+                    // so lending deducts from budget left and settling adds it back cleanly.
                     categoriesById[tx.categoryId]?.systemKey != Category.SYSTEM_KEY_DEBT
                 }
             }
             .toList()
         // Future-dated (scheduled) expenses are reported separately, not as already spent.
-        val spent = inCycle.filter { it.dateEpochDay <= refEpoch }.sumOf { it.amount }
+        val txSpent = inCycle.filter { it.dateEpochDay <= refEpoch }.sumOf { it.amount }
         val scheduled = inCycle.filter { it.dateEpochDay > refEpoch }.sumOf { it.amount }
+        // Unsettled money owed to the user reduces available overall budget until repaid/settled.
+        val lentOut = if (budget.categoryId == null) {
+            allDebts
+                .filter { it.direction == DebtDirection.OWED_TO_ME && !it.isSettled && it.remainingAmount > 0.005 }
+                .sumOf { it.remainingAmount }
+        } else 0.0
+        val spent = txSpent + lentOut
 
         val remaining = budget.limitAmount - spent
         val totalDaysInPeriod = max(1, (endEpoch - startEpoch + 1).toInt())
@@ -803,7 +840,8 @@ object DimeAnalytics {
             cycleStart = start,
             cycleEnd = end,
             cycleRangeLabel = formatCycleRange(start, end),
-            scheduled = scheduled
+            scheduled = scheduled,
+            lentOut = lentOut
         )
     }
 
