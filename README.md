@@ -1,7 +1,7 @@
 <div align="center">
 
 <h1>
-  <img src="https://github.com/mjmedina-dev/barya/releases/download/v25.21.11.9/barya-logo.png" alt="Barya logo" width="42" height="42" align="center" />
+  <img src="https://raw.githubusercontent.com/mjmedina-dev/barya/assets/barya-logo.png" alt="Barya logo" width="42" height="42" align="center" />
   &nbsp;Barya
 </h1>
 
@@ -15,7 +15,7 @@ A fast, minimalist, 100% offline **Budget, Expense & Debt Tracker** for Android 
 
 <br />
 
-[![Watch Barya Demo Video](https://github.com/mjmedina-dev/barya/releases/download/v25.21.11.9/barya-preview.png)](https://github.com/mjmedina-dev/barya/releases/download/v25.21.11.9/barya-teaser-30s.mp4)
+[![Watch Barya Demo Video](https://raw.githubusercontent.com/mjmedina-dev/barya/assets/barya-preview.png)](https://github.com/mjmedina-dev/barya/releases/download/v25.21.11.9/barya-teaser-30s.mp4)
 
 **[▶ Watch the 30-second demo video](https://github.com/mjmedina-dev/barya/releases/download/v25.21.11.9/barya-teaser-30s.mp4)**
 
