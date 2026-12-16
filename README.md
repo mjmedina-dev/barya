@@ -1,6 +1,9 @@
 <div align="center">
 
-# Barya (₱)
+<h1>
+  <img src="https://github.com/mjmedina-dev/barya/releases/download/v25.21.11.9/barya-logo.svg" alt="Barya logo" width="42" height="42" align="center" />
+  &nbsp;Barya
+</h1>
 
 ### Know your money, down to the last coin.
 
