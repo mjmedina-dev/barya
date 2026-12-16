@@ -338,6 +338,7 @@ private fun BaryaAppRoute(
         )
         // The first launch shows the welcome over the app, as Dime does.
         if (welcome) com.dime.tracker.ui.screens.WelcomeScreen(
+            themeMode = uiState.settings.themeMode,
             currencySymbol = uiState.settings.currency.symbol,
             currency = uiState.settings.currency,
             biometricAvailable = biometricAvailable,
@@ -631,6 +632,11 @@ private fun BaryaAppScreen(
     }
 }
 
+/** The tab bar as the theme preview draws it: on Log, and doing nothing. */
+@Composable
+internal fun PreviewTabBar(modifier: Modifier = Modifier) =
+    DimeCustomTabBar(BaryaTab.LOG, hapticsEnabled = false, onSelectTab = {}, onQuickAdd = {}, modifier = modifier, bottomPadding = 19.dp)
+
 /**
  * Dime's `CustomTabBar` (adapted from rafsoh/dimeApp, home/CustomTabBar.kt): Log, Insights, a capsule add
  * button, Plan, Settings, over a fade to the background.
@@ -641,7 +647,8 @@ private fun DimeCustomTabBar(
     hapticsEnabled: Boolean,
     onSelectTab: (BaryaTab) -> Unit,
     onQuickAdd: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    bottomPadding: androidx.compose.ui.unit.Dp = tabBarBottomPadding()
 ) {
     val view = LocalView.current
     val bg = BaryaTheme.colors.primaryBackground
@@ -666,7 +673,7 @@ private fun DimeCustomTabBar(
                 .fillMaxWidth()
                 .padding(top = 30.dp)
                 .padding(horizontal = 15.dp)
-                .padding(bottom = tabBarBottomPadding())
+                .padding(bottom = bottomPadding)
         ) {
             DimeTabIconButton(BaryaTab.LOG, selectedTab == BaryaTab.LOG, { onSelectTab(BaryaTab.LOG) }, Modifier.weight(1f))
             DimeTabIconButton(BaryaTab.INSIGHTS, selectedTab == BaryaTab.INSIGHTS, { onSelectTab(BaryaTab.INSIGHTS) }, Modifier.weight(1f))
@@ -838,20 +845,7 @@ private fun PasscodeLockScreen(
             Spacer(modifier = Modifier.height(16.dp))
 
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Surface(
-                    shape = CircleShape,
-                    color = BaryaTheme.colors.secondaryBackground,
-                    modifier = Modifier.size(64.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_sf_lock),
-                            contentDescription = "Locked",
-                            tint = BaryaTheme.colors.primaryText,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
-                }
+                com.dime.tracker.ui.screens.BaryaIcon(72.dp, contentDescription = "Locked")
                 Spacer(modifier = Modifier.height(16.dp))
                 Text(
                     text = stringResource(R.string.app_name),

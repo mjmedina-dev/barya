@@ -1,5 +1,5 @@
 // First launch: Dime's welcome page (rafsoh/dimeApp, ui/welcome/WelcomeScreen.kt, commit 9eb8de5. GPL-3.0),
-// then Barya's own pages: the starting accounts, reminders, and the biometric lock.
+// then Barya's own pages: the theme, the starting accounts, reminders, and the biometric lock.
 package com.dime.tracker.ui.screens
 
 import android.Manifest
@@ -14,6 +14,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.dime.tracker.model.AppSettings
 import com.dime.tracker.model.DimeAnalytics
 import com.dime.tracker.model.PinHasher
+import com.dime.tracker.model.ThemeMode
 import com.dime.tracker.reminders.BaryaReminderScheduler
 import com.dime.tracker.ui.dime.DimeAlertDialog
 import com.dime.tracker.ui.dime.DimeTextButton
@@ -71,6 +72,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.dime.tracker.R
 import com.dime.tracker.data.DimeDatabase
@@ -102,11 +104,12 @@ private val Features = listOf(
     Feature(R.drawable.ic_sf_archivebox_fill, "Plan ahead", "Budgets, debts and goals keep you on track."),
 )
 
-private enum class WelcomeStep { WELCOME, ACCOUNTS, REMINDERS, BIOMETRICS }
+private enum class WelcomeStep { WELCOME, THEME, ACCOUNTS, REMINDERS, BIOMETRICS }
 
-/** The first-launch cover: Dime's welcome page, the starting accounts, then one page each for reminders and the biometric lock. */
+/** The first-launch cover: Dime's welcome page, the theme, the starting accounts, then one page each for reminders and the biometric lock. */
 @Composable
 fun WelcomeScreen(
+    themeMode: ThemeMode,
     currencySymbol: String,
     currency: com.dime.tracker.model.CurrencyOption,
     biometricAvailable: Boolean,
@@ -118,7 +121,12 @@ fun WelcomeScreen(
     var step by rememberSaveable { mutableStateOf(WelcomeStep.WELCOME) }
     Crossfade(step, label = "welcome") { shown ->
         when (shown) {
-            WelcomeStep.WELCOME -> WelcomePage(onStart = { step = WelcomeStep.ACCOUNTS })
+            WelcomeStep.WELCOME -> WelcomePage(onStart = { step = WelcomeStep.THEME })
+            WelcomeStep.THEME -> ThemePage(
+                selected = themeMode,
+                onSelect = { mode -> onUpdateSettings { it.copy(themeMode = mode) } },
+                onNext = { step = WelcomeStep.ACCOUNTS }
+            )
             WelcomeStep.ACCOUNTS -> StartingBudgetPage(currencySymbol, currency, onSave = { b, a ->
                 // The page fades out for a moment: a second tap mustn't save the accounts twice.
                 if (step == WelcomeStep.ACCOUNTS) {
@@ -288,11 +296,7 @@ private fun WelcomePage(onStart: () -> Unit) {
     ) {
         Spacer(Modifier.weight(1f))
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            val shape = RoundedCornerShape(22.dp)
-            Box(Modifier.size(92.dp).shadow(16.dp, shape).clip(shape)) {
-                Image(painterResource(R.drawable.ic_launcher_background), null, Modifier.fillMaxSize())
-                Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.fillMaxSize())
-            }
+            BaryaIcon(92.dp)
             Text("Barya", style = appFont(34, FontWeight.SemiBold), color = colors.primaryText, modifier = Modifier.padding(top = 24.dp))
             val ctx = androidx.compose.ui.platform.LocalContext.current
             val info = androidx.compose.runtime.remember { ctx.packageManager.getPackageInfo(ctx.packageName, 0) }
@@ -416,9 +420,19 @@ private fun StartingBudgetPage(currencySymbol: String, currency: com.dime.tracke
     }
 }
 
+/** The app's own icon, as the launcher draws it. */
+@Composable
+internal fun BaryaIcon(size: Dp, contentDescription: String? = null) {
+    val shape = RoundedCornerShape(size * 0.24f)
+    Box(Modifier.size(size).shadow(16.dp, shape).clip(shape)) {
+        Image(painterResource(R.drawable.ic_launcher_background), contentDescription, Modifier.fillMaxSize())
+        Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.fillMaxSize())
+    }
+}
+
 /** Dime's white glass button, white in either appearance. */
 @Composable
-private fun WhiteButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun WhiteButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
