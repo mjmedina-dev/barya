@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_expense"
+        android:shortcutId="add_expense"
+        android:shortcutLongLabel="@string/shortcut_add_expense_long"
+        android:shortcutShortLabel="@string/shortcut_add_expense_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.dime.tracker.MainActivity"
+            android:targetPackage="com.barya.tracker.debug">
+            <extra android:name="com.barya.tracker.EXTRA_SHORTCUT_ACTION" android:value="ADD_EXPENSE" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_income"
+        android:shortcutId="add_income"
+        android:shortcutLongLabel="@string/shortcut_add_income_long"
+        android:shortcutShortLabel="@string/shortcut_add_income_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.dime.tracker.MainActivity"
+            android:targetPackage="com.barya.tracker.debug">
+            <extra android:name="com.barya.tracker.EXTRA_SHORTCUT_ACTION" android:value="ADD_INCOME" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_insights"
+        android:shortcutId="insights"
+        android:shortcutLongLabel="@string/shortcut_insights_long"
+        android:shortcutShortLabel="@string/shortcut_insights_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.dime.tracker.MainActivity"
+            android:targetPackage="com.barya.tracker.debug">
+            <extra android:name="com.barya.tracker.EXTRA_SHORTCUT_ACTION" android:value="OPEN_INSIGHTS" />
+        </intent>
+    </shortcut>
+</shortcuts>

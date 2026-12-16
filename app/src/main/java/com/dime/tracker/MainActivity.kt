@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,7 +42,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,6 +54,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.togetherWith
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
@@ -65,17 +67,19 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.dime.tracker.data.SettingsStore
+import com.dime.tracker.model.DimeAnalytics
 import com.dime.tracker.model.LaunchShortcutAction
 import com.dime.tracker.model.PinHasher
 import com.dime.tracker.model.TransactionType
 import com.dime.tracker.reminders.BaryaReminderScheduler
-import com.dime.tracker.widgets.BaryaWidgetUpdater
 import com.dime.tracker.ui.components.dimePressableScale
+import com.dime.tracker.ui.dime.tabBarBottomPadding
 import com.dime.tracker.ui.screens.AddTransactionSheet
 import com.dime.tracker.ui.screens.BudgetsScreen
 import com.dime.tracker.ui.screens.InsightsScreen
@@ -87,7 +91,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.time.LocalDate
 import kotlin.math.max
 
@@ -95,10 +98,10 @@ private enum class BaryaTab(
     @param:DrawableRes val iconRes: Int,
     @param:StringRes val contentDescRes: Int
 ) {
-    LOG(R.drawable.ic_dime_log, R.string.tab_log),
-    INSIGHTS(R.drawable.ic_dime_insights, R.string.tab_insights),
-    PLAN(R.drawable.ic_dime_budget, R.string.tab_plan),
-    SETTINGS(R.drawable.ic_dime_settings, R.string.tab_settings)
+    LOG(R.drawable.tab_log, R.string.tab_log),
+    INSIGHTS(R.drawable.tab_insights, R.string.tab_insights),
+    PLAN(R.drawable.tab_budget, R.string.tab_plan),
+    SETTINGS(R.drawable.tab_settings, R.string.tab_settings)
 }
 
 /**
@@ -115,22 +118,33 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent?.getBooleanExtra("seed", false) == true) viewModel.loadSampleData()
         requestHighRefreshRateDisplayMode()
         enableEdgeToEdge()
         // Rotation keeps the unlocked state; process death after auto-lock timeout re-locks.
         val settings = viewModel.uiState.value.settings
         val hasPin = settings.hasPasscode
         val wasLocked = savedInstanceState?.getBoolean(STATE_LOCKED, hasPin) ?: hasPin
-        val bgAt = SettingsStore.prefs(applicationContext).getLong(SettingsStore.KEY_BACKGROUNDED_AT, 0L)
+        val prefs = SettingsStore.prefs(applicationContext)
+        val bgAt = prefs.getLong(SettingsStore.KEY_BACKGROUNDED_AT, 0L)
+        val pickerGraceUntil = prefs.getLong(SettingsStore.KEY_PICKER_GRACE_UNTIL, 0L)
+        val now = System.currentTimeMillis()
+        val withinPickerGrace = pickerGraceUntil > 0L && now in bgAt..pickerGraceUntil
         val timedOutAfterDeath = hasPin && savedInstanceState != null && !wasLocked &&
-            bgAt > 0L && (System.currentTimeMillis() - bgAt) >= settings.autoLockSeconds * 1000L
+            bgAt > 0L && !withinPickerGrace &&
+            (now < bgAt || (now - bgAt) >= settings.autoLockSeconds * 1000L)
         locked.value = wasLocked || timedOutAfterDeath
+        hideInRecents(hasPin)
         if (savedInstanceState == null) {
             pendingShortcut.value = consumeShortcut(intent)
             lifecycleScope.launch(Dispatchers.IO) {
                 // Re-arm reminders / midnight rollover (e.g. after an update); repository init refreshes widgets.
                 runCatching { BaryaReminderScheduler.ensureAllScheduled(applicationContext) }
             }
+        } else {
+            pendingShortcut.value = LaunchShortcutAction.fromNameOrNull(
+                savedInstanceState.getString(STATE_SHORTCUT)
+            )
         }
         setContent {
             BaryaAppRoute(
@@ -139,7 +153,8 @@ class MainActivity : FragmentActivity() {
                 onUnlocked = { locked.value = false },
                 onSuppressNextAutoLock = { suppressNextAutoLock = true },
                 biometricAvailable = isBiometricAvailable(),
-                onRequestBiometric = ::showBiometricPrompt,
+                onRequestBiometric = { showBiometricPrompt(R.string.biometric_title, R.string.biometric_negative) { locked.value = false } },
+                onConfirmBiometric = { onSuccess -> showBiometricPrompt(R.string.biometric_setup_title, android.R.string.cancel, onSuccess) },
                 pendingShortcut = pendingShortcut.value,
                 onShortcutConsumed = { pendingShortcut.value = null }
             )
@@ -149,34 +164,47 @@ class MainActivity : FragmentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_LOCKED, locked.value)
+        pendingShortcut.value?.let { outState.putString(STATE_SHORTCUT, it.name) }
     }
 
     override fun onStart() {
         super.onStart()
-        SettingsStore.prefs(applicationContext).edit().remove(SettingsStore.KEY_BACKGROUNDED_AT).apply()
-        if (suppressNextAutoLock) {
-            suppressNextAutoLock = false
-            backgroundedAtElapsed = 0L
-        } else if (backgroundedAtElapsed > 0L) {
+        SettingsStore.prefs(applicationContext).edit()
+            .remove(SettingsStore.KEY_BACKGROUNDED_AT)
+            .remove(SettingsStore.KEY_PICKER_GRACE_UNTIL)
+            .apply()
+        if (backgroundedAtElapsed > 0L) {
             val away = SystemClock.elapsedRealtime() - backgroundedAtElapsed
             val settings = viewModel.uiState.value.settings
-            if (settings.hasPasscode && away >= settings.autoLockSeconds * 1000L) {
+            // Choosing where a backup goes doesn't lock the app, unless it was left there.
+            val picking = suppressNextAutoLock && away < FILE_PICKER_GRACE_MS
+            if (settings.hasPasscode && !picking && away >= settings.autoLockSeconds * 1000L) {
                 locked.value = true
             }
             backgroundedAtElapsed = 0L
         }
+        suppressNextAutoLock = false
         viewModel.refreshDate()
     }
 
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations) {
+            val now = System.currentTimeMillis()
             backgroundedAtElapsed = SystemClock.elapsedRealtime()
-            if (!suppressNextAutoLock) {
-                SettingsStore.prefs(applicationContext).edit()
-                    .putLong(SettingsStore.KEY_BACKGROUNDED_AT, System.currentTimeMillis())
-                    .apply()
+            val editor = SettingsStore.prefs(applicationContext).edit()
+                .putLong(SettingsStore.KEY_BACKGROUNDED_AT, now)
+            if (suppressNextAutoLock) {
+                editor.putLong(SettingsStore.KEY_PICKER_GRACE_UNTIL, now + FILE_PICKER_GRACE_MS)
+            } else {
+                editor.remove(SettingsStore.KEY_PICKER_GRACE_UNTIL)
+                // Swap launcher alias off the main thread, and never while a SAF file picker is active.
+                val themeMode = viewModel.uiState.value.settings.themeMode
+                lifecycleScope.launch(Dispatchers.IO) {
+                    AppIconSwitcher.apply(applicationContext, themeMode)
+                }
             }
+            editor.apply()
         }
     }
 
@@ -194,11 +222,19 @@ class MainActivity : FragmentActivity() {
         return action
     }
 
+    /** With a PIN set, the app's picture in the recent apps list is blank. */
+    fun hideInRecents(hide: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setRecentsScreenshotEnabled(!hide)
+        // Older versions can only hide it along with blocking screenshots.
+        else if (hide) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+    }
+
     private fun isBiometricAvailable(): Boolean =
         BiometricManager.from(this).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) ==
             BiometricManager.BIOMETRIC_SUCCESS
 
-    private fun showBiometricPrompt() {
+    private fun showBiometricPrompt(@StringRes title: Int, @StringRes negative: Int, onSuccess: () -> Unit) {
         if (!isBiometricAvailable()) return
         val prompt = BiometricPrompt(
             this,
@@ -209,14 +245,14 @@ class MainActivity : FragmentActivity() {
                         .putInt(SettingsStore.KEY_PIN_FAILED_ATTEMPTS, 0)
                         .putLong(SettingsStore.KEY_PIN_LOCKOUT_UNTIL, 0L)
                         .apply()
-                    locked.value = false
+                    onSuccess()
                 }
             }
         )
         prompt.authenticate(
             BiometricPrompt.PromptInfo.Builder()
-                .setTitle(getString(R.string.biometric_title))
-                .setNegativeButtonText(getString(R.string.biometric_negative))
+                .setTitle(getString(title))
+                .setNegativeButtonText(getString(negative))
                 .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
                 .build()
         )
@@ -253,6 +289,8 @@ class MainActivity : FragmentActivity() {
 
     private companion object {
         const val STATE_LOCKED = "barya_locked"
+        const val STATE_SHORTCUT = "barya_pending_shortcut"
+        const val FILE_PICKER_GRACE_MS = 3 * 60_000L
     }
 }
 
@@ -264,12 +302,22 @@ private fun BaryaAppRoute(
     onSuppressNextAutoLock: () -> Unit,
     biometricAvailable: Boolean,
     onRequestBiometric: () -> Unit,
+    /** Asks for the fingerprint or face, without touching the lock. */
+    onConfirmBiometric: (onSuccess: () -> Unit) -> Unit,
     pendingShortcut: LaunchShortcutAction?,
     onShortcutConsumed: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val welcomeContext = LocalContext.current
+    var welcome by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.dime.tracker.ui.screens.WelcomeGate.takeFirstLaunch(welcomeContext) }) welcome = true
+        // Debug builds: `--ez welcome true` shows the first launch again, for testing.
+        if ((welcomeContext.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0 && (welcomeContext as? android.app.Activity)?.intent?.getBooleanExtra("welcome", false) == true) welcome = true
+    }
 
     LaunchedEffect(uiState.settings.hasPasscode) {
+        (welcomeContext as? MainActivity)?.hideInRecents(uiState.settings.hasPasscode)
         if (!uiState.settings.hasPasscode) onUnlocked()
     }
 
@@ -288,6 +336,16 @@ private fun BaryaAppRoute(
             pendingShortcut = pendingShortcut,
             onShortcutConsumed = onShortcutConsumed
         )
+        // The first launch shows the welcome over the app, as Dime does.
+        if (welcome) com.dime.tracker.ui.screens.WelcomeScreen(
+            currencySymbol = uiState.settings.currency.symbol,
+            currency = uiState.settings.currency,
+            biometricAvailable = biometricAvailable,
+            onConfirmBiometric = onConfirmBiometric,
+            onUpdateSettings = viewModel::updateSettings,
+            onSaveBudget = viewModel::saveStartingSetup,
+            onFinish = { welcome = false }
+        )
     }
 }
 
@@ -303,9 +361,11 @@ private fun BaryaAppScreen(
     pendingShortcut: LaunchShortcutAction?,
     onShortcutConsumed: () -> Unit
 ) {
+    val accounts by viewModel.accounts.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val undoText = stringResource(R.string.undo)
     var activeTab by rememberSaveable { mutableStateOf(BaryaTab.LOG) }
     var showTransactionSheet by rememberSaveable { mutableStateOf(false) }
     var newTransactionType by rememberSaveable { mutableStateOf(TransactionType.EXPENSE) }
@@ -315,71 +375,32 @@ private fun BaryaAppScreen(
     var openNewBudgetSignal by remember { mutableIntStateOf(0) }
 
     val requiresLock = uiState.settings.hasPasscode && locked
+    val lastBackupAt by viewModel.lastBackupAt.collectAsStateWithLifecycle()
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
 
-    fun snack(message: String) {
-        scope.launch { snackbarHostState.showSnackbar(message, duration = SnackbarDuration.Short) }
+    LaunchedEffect(viewModel, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            viewModel.snackbarMessages.collect { message ->
+                snackbarHostState.showSnackbar(message, duration = SnackbarDuration.Short)
+            }
+        }
     }
 
-    // ---- Storage Access Framework launchers (backup / restore / CSV import)
+    // ---- Storage Access Framework launchers (backup / restore / spreadsheet)
     val backupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val result = runCatching {
-                val json = viewModel.buildBackupJson()
-                withContext(Dispatchers.IO) {
-                    val out = runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
-                        ?: context.contentResolver.openOutputStream(uri, "w")!!
-                    out.use { it.write(json.toByteArray()) }
-                }
-            }
-            snack(if (result.isSuccess) "Backup saved" else "Backup failed: ${result.exceptionOrNull()?.message}")
-        }
+        if (uri != null) viewModel.exportBackupToUri(uri)
+    }
+    val spreadsheetLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri: Uri? ->
+        if (uri != null) viewModel.exportCsvToUri(uri)
     }
     val restoreLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val result = runCatching {
-                val text = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() }
-                }
-                viewModel.restoreBackupJson(text)
-            }
-            snack(
-                result.fold(
-                    onSuccess = { count -> "Restored $count transactions" },
-                    onFailure = { "Restore failed: ${it.message}" }
-                )
-            )
-        }
-    }
-    val csvImportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val result = runCatching {
-                val text = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() }
-                }
-                viewModel.importCsv(text)
-            }
-            snack(
-                result.fold(
-                    onSuccess = { s ->
-                        buildString {
-                            append("Imported ${s.imported} transactions")
-                            if (s.createdCategories > 0) append(", ${s.createdCategories} new categories")
-                            if (s.skipped > 0) append(" · ${s.skipped} rows skipped")
-                        }
-                    },
-                    onFailure = { "Import failed: ${it.message}" }
-                )
-            )
-        }
+        if (uri != null) viewModel.restoreBackupFromUri(uri)
     }
 
     // Handle widget / notification / shortcut actions (after unlock if required)
@@ -390,6 +411,7 @@ private fun BaryaAppScreen(
             LaunchShortcutAction.OPEN_LOG -> activeTab = BaryaTab.LOG
             LaunchShortcutAction.OPEN_INSIGHTS -> activeTab = BaryaTab.INSIGHTS
             LaunchShortcutAction.OPEN_BUDGETS -> activeTab = BaryaTab.PLAN
+            LaunchShortcutAction.OPEN_SETTINGS -> activeTab = BaryaTab.SETTINGS
             LaunchShortcutAction.NEW_BUDGET -> {
                 activeTab = BaryaTab.PLAN
                 openNewBudgetSignal++
@@ -431,7 +453,16 @@ private fun BaryaAppScreen(
             uiState.categories.filter { it.type == TransactionType.EXPENSE }
         }
 
-        when (activeTab) {
+        androidx.compose.animation.AnimatedContent(
+            targetState = activeTab,
+            transitionSpec = {
+                (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220, delayMillis = 30)) +
+                    androidx.compose.animation.scaleIn(androidx.compose.animation.core.tween(260), initialScale = 0.985f))
+                    .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(110)))
+            },
+            label = "tab"
+        ) { shownTab ->
+        when (shownTab) {
             BaryaTab.LOG -> LogScreen(
                 transactions = uiState.transactions,
                 transactionsById = uiState.transactionsById,
@@ -441,6 +472,9 @@ private fun BaryaAppScreen(
                 onSelectPeriod = viewModel::selectPeriod,
                 settings = uiState.settings,
                 onSelectSummaryMode = viewModel::selectLogSummaryMode,
+                transfers = viewModel.transfers.collectAsStateWithLifecycle().value,
+                accounts = accounts,
+                onUndoTransfer = { viewModel.deleteTransfer(it.id) },
                 onAddClick = {
                     editingTransactionId = null
                     newTransactionType = TransactionType.EXPENSE
@@ -481,6 +515,31 @@ private fun BaryaAppScreen(
                 onRecordDebtPayment = viewModel::recordDebtPayment,
                 onReopenDebt = viewModel::reopenDebt,
                 onDeleteDebt = viewModel::deleteDebt,
+                goals = viewModel.goals.collectAsStateWithLifecycle().value,
+                goalMoves = viewModel.goalMoves.collectAsStateWithLifecycle().value,
+                onSaveGoal = viewModel::saveGoal,
+                onDeleteGoal = viewModel::deleteGoal,
+                onMoveGoalMoney = viewModel::moveGoalMoney,
+                accounts = accounts,
+                onSaveAccount = viewModel::saveAccount,
+                onDeleteAccount = viewModel::deleteAccount,
+                transfers = viewModel.transfers.collectAsStateWithLifecycle().value,
+                onMoveMoney = { fromId, toId, amount ->
+                    viewModel.moveMoney(fromId, toId, amount) { transfer ->
+                        val moved = DimeAnalytics.formatCurrency(transfer.amount, uiState.settings.currency)
+                        val toName = accounts.firstOrNull { it.id == transfer.toAccountId }?.name
+                        scope.launch {
+                            val result = snackbarHostState.showSnackbar(
+                                message = if (toName != null) "Moved $moved to $toName" else "Moved $moved",
+                                actionLabel = undoText,
+                                duration = SnackbarDuration.Long
+                            )
+                            if (result == SnackbarResult.ActionPerformed) viewModel.deleteTransfer(transfer.id)
+                        }
+                    }
+                },
+                onUndoTransfer = { viewModel.deleteTransfer(it.id) },
+                onCreateCategory = viewModel::addCategory,
                 openNewBudgetSignal = openNewBudgetSignal,
                 onConsumeNewBudgetSignal = { openNewBudgetSignal = 0 },
                 today = uiState.today,
@@ -495,64 +554,24 @@ private fun BaryaAppScreen(
                 onAddCategory = { viewModel.addCategory(it) },
                 onUpdateCategory = viewModel::updateCategory,
                 onDeleteCategory = viewModel::deleteCategory,
-                onExportCsv = {
-                    scope.launch {
-                        val csv = withContext(Dispatchers.Default) { viewModel.buildCsvExport() }
-                        val shareIntent = withContext(Dispatchers.IO) {
-                            runCatching {
-                                val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-                                // Old exports are only needed until the share completes.
-                                dir.listFiles()?.forEach { it.delete() }
-                                val file = dir.resolve("barya-export-${LocalDate.now()}.csv")
-                                file.writeText(csv)
-                                val uri = FileProvider.getUriForFile(
-                                    context, "${context.packageName}.fileprovider", file
-                                )
-                                Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/csv"
-                                    putExtra(Intent.EXTRA_SUBJECT, "Barya Expense Export")
-                                    putExtra(Intent.EXTRA_STREAM, uri)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                            }.getOrElse {
-                                Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, "Barya Expense Export")
-                                    putExtra(Intent.EXTRA_TEXT, csv)
-                                }
-                            }
-                        }
-                        onSuppressNextAutoLock()
-                        runCatching {
-                            context.startActivity(Intent.createChooser(shareIntent, "Export Barya CSV"))
-                        }.onFailure {
-                            snack("No app available to share CSV")
-                        }
-                    }
-                },
                 onResetAllData = viewModel::clearAllData,
                 modifier = pageModifier,
-                widgetBudgetChoices = remember(uiState.budgets, uiState.categoriesById) {
-                    uiState.budgets
-                        .filter { it.categoryId != null }
-                        .map { b ->
-                            b.id to (uiState.categoriesById[b.categoryId]?.let { "${it.emoji} ${it.name}" } ?: "Category")
-                        }
-                },
                 biometricAvailable = biometricAvailable,
                 onExportBackup = {
                     onSuppressNextAutoLock()
                     backupLauncher.launch("barya-backup-${LocalDate.now()}.json")
                 },
+                lastBackupAt = lastBackupAt,
+                onExportSpreadsheet = {
+                    onSuppressNextAutoLock()
+                    spreadsheetLauncher.launch("barya-${LocalDate.now()}.csv")
+                },
                 onRestoreBackup = {
                     onSuppressNextAutoLock()
                     restoreLauncher.launch(arrayOf("application/json", "application/octet-stream", "*/*"))
-                },
-                onImportCsv = {
-                    onSuppressNextAutoLock()
-                    csvImportLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*"))
                 }
             )
+        }
         }
 
         DimeCustomTabBar(
@@ -591,6 +610,8 @@ private fun BaryaAppScreen(
                 editingTransactionId = null
             },
             onSave = viewModel::saveTransaction,
+            onStopRepeating = viewModel::stopRepeating,
+            accounts = accounts,
             onDelete = { id ->
                 val deleted = uiState.transactionsById[id]
                 viewModel.deleteTransaction(id)
@@ -610,6 +631,10 @@ private fun BaryaAppScreen(
     }
 }
 
+/**
+ * Dime's `CustomTabBar` (adapted from rafsoh/dimeApp, home/CustomTabBar.kt): Log, Insights, a capsule add
+ * button, Plan, Settings, over a fade to the background.
+ */
 @Composable
 private fun DimeCustomTabBar(
     selectedTab: BaryaTab,
@@ -626,84 +651,61 @@ private fun DimeCustomTabBar(
             .fillMaxWidth()
             .background(
                 Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0.0f to bg.copy(alpha = 0.0f),
-                        0.38f to bg.copy(alpha = 0.90f),
-                        1.0f to bg
-                    )
+                    0f to bg.copy(alpha = 0f),
+                    0.45f to bg.copy(alpha = 0.85f),
+                    1f to bg
                 )
             )
-            .padding(top = 20.dp)
+            // Swallows taps so they don't reach the list behind the bar.
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
     ) {
         Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(top = 30.dp)
+                .padding(horizontal = 15.dp)
+                .padding(bottom = tabBarBottomPadding())
         ) {
-            DimeTabIconButton(
-                tab = BaryaTab.LOG,
-                isSelected = selectedTab == BaryaTab.LOG,
-                onClick = { onSelectTab(BaryaTab.LOG) },
-                modifier = Modifier.weight(1f)
-            )
-
-            DimeTabIconButton(
-                tab = BaryaTab.INSIGHTS,
-                isSelected = selectedTab == BaryaTab.INSIGHTS,
-                onClick = { onSelectTab(BaryaTab.INSIGHTS) },
-                modifier = Modifier.weight(1f)
-            )
+            DimeTabIconButton(BaryaTab.LOG, selectedTab == BaryaTab.LOG, { onSelectTab(BaryaTab.LOG) }, Modifier.weight(1f))
+            DimeTabIconButton(BaryaTab.INSIGHTS, selectedTab == BaryaTab.INSIGHTS, { onSelectTab(BaryaTab.INSIGHTS) }, Modifier.weight(1f))
 
             val addInteraction = remember { MutableInteractionSource() }
             Box(
-                modifier = Modifier.padding(horizontal = 10.dp),
-                contentAlignment = Alignment.Center
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 65.dp, minHeight = 48.dp)
+                    .clickable(
+                        interactionSource = addInteraction,
+                        indication = null,
+                        role = Role.Button
+                    ) {
+                        if (hapticsEnabled) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        onQuickAdd()
+                    }
+                    .padding(horizontal = 15.dp, vertical = 10.dp)
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = BaryaTheme.colors.darkBackground,
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .width(65.dp)
                         .height(38.dp)
                         .dimePressableScale(addInteraction, pressedScale = 0.93f)
                         .clip(CircleShape)
-                        .clickable(
-                            interactionSource = addInteraction,
-                            indication = LocalIndication.current,
-                            role = Role.Button
-                        ) {
-                            if (hapticsEnabled) {
-                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            }
-                            onQuickAdd()
-                        }
+                        .background(BaryaTheme.colors.darkBackground)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_plus),
-                            contentDescription = stringResource(R.string.tab_add),
-                            tint = BaryaTheme.colors.lightIcon,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
+                    Icon(
+                        painter = painterResource(R.drawable.ic_plus_bold),
+                        contentDescription = stringResource(R.string.tab_add),
+                        tint = BaryaTheme.colors.lightIcon,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
 
-            DimeTabIconButton(
-                tab = BaryaTab.PLAN,
-                isSelected = selectedTab == BaryaTab.PLAN,
-                onClick = { onSelectTab(BaryaTab.PLAN) },
-                modifier = Modifier.weight(1f)
-            )
-
-            DimeTabIconButton(
-                tab = BaryaTab.SETTINGS,
-                isSelected = selectedTab == BaryaTab.SETTINGS,
-                onClick = { onSelectTab(BaryaTab.SETTINGS) },
-                modifier = Modifier.weight(1f)
-            )
+            DimeTabIconButton(BaryaTab.PLAN, selectedTab == BaryaTab.PLAN, { onSelectTab(BaryaTab.PLAN) }, Modifier.weight(1f))
+            DimeTabIconButton(BaryaTab.SETTINGS, selectedTab == BaryaTab.SETTINGS, { onSelectTab(BaryaTab.SETTINGS) }, Modifier.weight(1f))
         }
     }
 }
@@ -715,24 +717,26 @@ private fun DimeTabIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
-            .height(48.dp)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .semantics { selected = isSelected }
             .clickable(
-                interactionSource = interactionSource,
+                interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 role = Role.Tab,
                 onClick = onClick
             ),
         contentAlignment = Alignment.Center
     ) {
+        // The picked tab's icon pops a little and its tint fades in, on a spring.
+        val pop by androidx.compose.animation.core.animateFloatAsState(if (isSelected) 1.08f else 1f, androidx.compose.animation.core.spring(dampingRatio = 0.5f, stiffness = 500f), label = "tabPop")
+        val tint by androidx.compose.animation.animateColorAsState(if (isSelected) BaryaTheme.colors.darkIcon else BaryaTheme.colors.greyIcon, androidx.compose.animation.core.tween(180), label = "tabTint")
         Icon(
             painter = painterResource(tab.iconRes),
             contentDescription = stringResource(tab.contentDescRes),
-            tint = if (isSelected) BaryaTheme.colors.darkIcon else BaryaTheme.colors.greyIcon,
-            modifier = Modifier.size(26.dp)
+            tint = tint,
+            modifier = Modifier.size(28.dp).graphicsLayer { scaleX = pop; scaleY = pop }
         )
     }
 }
@@ -756,9 +760,16 @@ private fun PasscodeLockScreen(
     val prefs = remember { SettingsStore.prefs(context) }
     var entered by remember { mutableStateOf("") }
     var wrongAttempt by remember { mutableStateOf(false) }
-    var lockoutUntil by remember { mutableLongStateOf(prefs.getLong(SettingsStore.KEY_PIN_LOCKOUT_UNTIL, 0L)) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var lockoutUntil by remember {
+        val stored = prefs.getLong(SettingsStore.KEY_PIN_LOCKOUT_UNTIL, 0L)
+        // Clamp against backward clock shifts so a user can never be locked out longer than MAX_LOCKOUT_MS.
+        val clamped = stored.coerceAtMost(now + MAX_LOCKOUT_MS)
+        if (clamped < stored) prefs.edit().putLong(SettingsStore.KEY_PIN_LOCKOUT_UNTIL, clamped).apply()
+        mutableLongStateOf(clamped)
+    }
     val lockedOut = lockoutUntil > now
+    var biometricPrompted by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(lockoutUntil) {
         while (lockoutUntil > System.currentTimeMillis()) {
@@ -769,16 +780,27 @@ private fun PasscodeLockScreen(
     }
 
     LaunchedEffect(biometricEnabled) {
-        if (biometricEnabled) onRequestBiometric()
+        if (biometricEnabled && !biometricPrompted) {
+            biometricPrompted = true
+            onRequestBiometric()
+        }
     }
 
+    val scope = rememberCoroutineScope()
+    // A full PIN is being checked: the keypad waits for the answer.
+    var checking by remember { mutableStateOf(false) }
+
     fun tapDigit(digit: String) {
-        if (lockedOut || entered.length >= 4) return
+        if (lockedOut || checking || entered.length >= 4) return
         wrongAttempt = false
         val next = entered + digit
         entered = next
-        if (next.length == 4) {
-            if (PinHasher.verify(next, storedHash)) {
+        if (next.length == 4) checking = true else return
+        scope.launch {
+            // Key stretching makes checking slow on purpose; it runs off the main thread so nothing stutters.
+            val correct = withContext(Dispatchers.Default) { PinHasher.verify(next, storedHash) }
+            checking = false
+            if (correct) {
                 prefs.edit()
                     .putInt(SettingsStore.KEY_PIN_FAILED_ATTEMPTS, 0)
                     .putLong(SettingsStore.KEY_PIN_LOCKOUT_UNTIL, 0L)
@@ -867,7 +889,7 @@ private fun PasscodeLockScreen(
                 }
                 if (biometricEnabled) {
                     Spacer(modifier = Modifier.height(12.dp))
-                    TextButton(onClick = onRequestBiometric) {
+                    com.dime.tracker.ui.dime.DimeTextButton(onClick = onRequestBiometric, modifier = Modifier.width(220.dp)) {
                         Text(stringResource(R.string.lock_use_biometric), color = BaryaTheme.colors.primaryText)
                     }
                 }
@@ -904,7 +926,7 @@ private fun PasscodeLockScreen(
                                         .clip(MaterialTheme.shapes.large)
                                         .clickable(enabled = !lockedOut) {
                                             if (key == "BACK") {
-                                                if (entered.isNotEmpty()) entered = entered.dropLast(1)
+                                                if (!checking && entered.isNotEmpty()) entered = entered.dropLast(1)
                                             } else {
                                                 tapDigit(key)
                                             }

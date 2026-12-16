@@ -1,7 +1,6 @@
 package com.dime.tracker.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -25,8 +24,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -42,19 +39,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.dime.tracker.R
+import com.dime.tracker.data.Account
+import com.dime.tracker.data.Transfer
 import com.dime.tracker.model.AppSettings
 import com.dime.tracker.model.Category
 import com.dime.tracker.model.DimeAnalytics
@@ -64,12 +59,22 @@ import com.dime.tracker.model.RepeatCycle
 import com.dime.tracker.model.TimePeriod
 import com.dime.tracker.model.Transaction
 import com.dime.tracker.model.TransactionType
-import com.dime.tracker.ui.components.CategoryEmojiTile
 import com.dime.tracker.ui.components.DimeChoicePill
 import com.dime.tracker.ui.components.DimeDualAmountText
 import com.dime.tracker.ui.components.DimeEmptyState
 import com.dime.tracker.ui.components.DimeGlassCircleButton
-import com.dime.tracker.ui.components.DimeSparklineGraph
+import com.dime.tracker.ui.dime.CategoryIcon
+import com.dime.tracker.ui.dime.DayHeader
+import com.dime.tracker.ui.dime.GlassCapsuleButton
+import com.dime.tracker.ui.dime.GlassPopoverMenu
+import com.dime.tracker.ui.dime.GlassPopoverRow
+import com.dime.tracker.ui.dime.TransactionRow
+import com.dime.tracker.ui.dime.appFont
+import com.dime.tracker.ui.dime.tabBarClearance
+import com.dime.tracker.ui.dime.glass
+import com.dime.tracker.ui.dime.glassTint
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
 import com.dime.tracker.ui.theme.BaryaTheme
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -85,7 +90,8 @@ private data class DaySectionModel(
     val dateText: String,
     val totalText: String,
     val isFuture: Boolean,
-    val items: List<Transaction>
+    val items: List<Transaction>,
+    val transfers: List<Transfer>
 )
 
 private enum class LogFilterMode(val label: String, val tagLabel: String) {
@@ -109,11 +115,18 @@ fun LogScreen(
     onSelectSummaryMode: (LogSummaryMode) -> Unit,
     onAddClick: () -> Unit,
     onEditTransaction: (Transaction) -> Unit,
+    transfers: List<Transfer> = emptyList(),
+    accounts: List<Account> = emptyList(),
+    onUndoTransfer: (Transfer) -> Unit = {},
     today: LocalDate = LocalDate.now(),
     modifier: Modifier = Modifier
 ) {
     var searchMode by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    androidx.activity.compose.BackHandler(enabled = searchMode) {
+        searchMode = false
+        searchQuery = ""
+    }
     var filterMode by rememberSaveable { mutableStateOf(LogFilterMode.ALL) }
     var selectedCategoryFilterId by rememberSaveable { mutableStateOf<Long?>(null) }
     var selectedDateFilter by rememberSaveable { mutableStateOf(TimePeriod.MONTH) }
@@ -148,11 +161,16 @@ fun LogScreen(
         )
     }
 
-    val totalExpense = remember(periodTransactions) {
-        periodTransactions.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amount }
+    // Loans moving in and out ("Debts & Loans") aren't spending or income, as in Insights and budgets.
+    val totalExpense = remember(periodTransactions, categoriesById) {
+        periodTransactions
+            .filter { it.type == TransactionType.EXPENSE && !DimeAnalytics.isLoanEntry(it, categoriesById) }
+            .sumOf { it.amount }
     }
-    val totalIncome = remember(periodTransactions) {
-        periodTransactions.filter { it.type == TransactionType.INCOME }.sumOf { it.amount }
+    val totalIncome = remember(periodTransactions, categoriesById) {
+        periodTransactions
+            .filter { it.type == TransactionType.INCOME && !DimeAnalytics.isLoanEntry(it, categoriesById) }
+            .sumOf { it.amount }
     }
     val netTotal = totalIncome - totalExpense
 
@@ -189,15 +207,18 @@ fun LogScreen(
             transactions.filter { it.dateEpochDay <= todayEpoch }
         }
 
+        // An amount ("1250.00") or a date ("2026-12-14") only holds digits, "." and "-", so they are only
+        // formatted for queries made of those, instead of for every entry on every keystroke.
+        val queryMayBeAmount = searchQuery.all { it.isDigit() || it == '.' || it == '-' }
+        val queryMayBeDate = searchQuery.all { it.isDigit() || it == '-' }
         base.filter { tx ->
             if (searchMode) {
                 if (searchQuery.isBlank()) return@filter false
                 val catName = categoriesById[tx.categoryId]?.name.orEmpty()
-                val amtStr = "%.2f".format(Locale.US, tx.amount)
                 tx.note.contains(searchQuery, ignoreCase = true) ||
                     catName.contains(searchQuery, ignoreCase = true) ||
-                    amtStr.contains(searchQuery) ||
-                    tx.localDate.toString().contains(searchQuery)
+                    (queryMayBeAmount && "%.2f".format(Locale.US, tx.amount).contains(searchQuery)) ||
+                    (queryMayBeDate && tx.localDate.toString().contains(searchQuery))
             } else {
                 when (filterMode) {
                     LogFilterMode.ALL, LogFilterMode.DATE -> true
@@ -210,16 +231,52 @@ fun LogScreen(
         }
     }
 
-    val groupedByDay = remember(visibleTransactions, filterMode, searchMode) {
+    // Money moved between accounts: listed with the day's entries, but neither spending nor income, so in no total.
+    val visibleTransfers = remember(transfers, accounts, searchMode, searchQuery, filterMode, selectedDateFilter, todayEpoch, settings.startWeekOnMonday) {
+        val past = transfers.filter { it.dateEpochDay <= todayEpoch }
+        when {
+            searchMode -> if (searchQuery.isBlank()) emptyList() else past.filter {
+                "Transfer ${accounts.nameOf(it.fromAccountId)} ${accounts.nameOf(it.toAccountId)}".contains(searchQuery, ignoreCase = true)
+            }
+            filterMode == LogFilterMode.ALL -> past
+            filterMode == LogFilterMode.DATE -> {
+                val ids = DimeAnalytics.filterByPeriod(
+                    transactions = past.map { Transaction(id = it.id, amount = it.amount, note = "", categoryId = 0L, type = TransactionType.EXPENSE, dateEpochDay = it.dateEpochDay) },
+                    period = selectedDateFilter,
+                    referenceDate = today,
+                    startWeekOnMonday = settings.startWeekOnMonday
+                ).mapTo(HashSet()) { it.id }
+                past.filter { it.id in ids }
+            }
+            else -> emptyList()
+        }.groupBy { it.dateEpochDay }
+    }
+    var undoing by remember { mutableStateOf<Transfer?>(null) }
+    undoing?.let { t ->
+        UndoTransferDialog(t, accounts, { DimeAnalytics.formatCurrency(it, currency) }, onDismiss = { undoing = null }) {
+            onUndoTransfer(t)
+            undoing = null
+        }
+    }
+
+    val groupedByDay = remember(visibleTransactions, visibleTransfers, filterMode, searchMode) {
         val comparator = if (!searchMode && filterMode == LogFilterMode.UPCOMING) {
             compareBy<Long> { it }
         } else {
             compareByDescending<Long> { it }
         }
-        visibleTransactions.groupBy { it.dateEpochDay }.toSortedMap(comparator)
+        (visibleTransfers.mapValues { emptyList<Transaction>() } + visibleTransactions.groupBy { it.dateEpochDay }).toSortedMap(comparator)
     }
 
-    val daySections = remember(groupedByDay, todayEpoch, today.year, currency, settings.showCents) {
+    // What a list of entries comes to, without loans, as in the total at the top; nothing when it's only loans.
+    fun netText(list: List<Transaction>): String {
+        val counted = list.filter { !DimeAnalytics.isLoanEntry(it, categoriesById) }
+        if (counted.isEmpty()) return ""
+        val net = counted.sumOf { if (it.type == TransactionType.INCOME) it.amount else -it.amount }
+        return DimeAnalytics.formatCurrency(net, currency, signed = net > 0.005)
+    }
+
+    val daySections = remember(groupedByDay, visibleTransfers, todayEpoch, today.year, currency, categoriesById) {
         groupedByDay.map { (epochDay, dayList) ->
             val date = LocalDate.ofEpochDay(epochDay)
             val dateText = when (epochDay) {
@@ -232,43 +289,18 @@ fun LogScreen(
                     date.format(LOG_YEAR_DAY_FMT).uppercase(Locale.US)
                 }
             }
-            val daySignedNet = dayList.sumOf {
-                if (it.type == TransactionType.INCOME) it.amount else -it.amount
-            }
-            val dayTotalStr = DimeAnalytics.formatCurrency(
-                amount = daySignedNet,
-                currency = currency,
-                showCents = settings.showCents,
-                signed = daySignedNet >= 0.0
-            )
             DaySectionModel(
                 epochDay = epochDay,
                 dateText = dateText,
-                totalText = dayTotalStr,
+                totalText = netText(dayList),
                 isFuture = epochDay > todayEpoch,
-                items = dayList
+                items = dayList,
+                transfers = visibleTransfers[epochDay].orEmpty()
             )
         }
     }
 
-    val upcomingTotalStr = remember(upcomingPreviews, currency, settings.showCents) {
-        if (upcomingPreviews.isEmpty()) ""
-        else {
-            val upcomingNet = upcomingPreviews.sumOf {
-                if (it.type == TransactionType.INCOME) it.amount else -it.amount
-            }
-            DimeAnalytics.formatCurrency(
-                amount = upcomingNet,
-                currency = currency,
-                showCents = settings.showCents,
-                signed = upcomingNet >= 0.0
-            )
-        }
-    }
-
-    val sparklinePoints = remember(periodTransactions, effectiveMode) {
-        DimeAnalytics.calculateSparklinePoints(periodTransactions, effectiveMode)
-    }
+    val upcomingTotalStr = remember(upcomingPreviews, currency, categoriesById) { netText(upcomingPreviews) }
 
     Column(
         modifier = modifier
@@ -279,36 +311,37 @@ fun LogScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (searchMode) {
                 Surface(
                     shape = CircleShape,
-                    color = BaryaTheme.colors.secondaryBackground,
+                    color = Color.Transparent,
                     modifier = Modifier
                         .weight(1f)
                         .height(44.dp)
+                        .glass(CircleShape)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 14.dp),
+                            .padding(start = 12.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_search),
                             contentDescription = null,
                             tint = BaryaTheme.colors.primaryText,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(12.dp))
                         Box(modifier = Modifier.weight(1f)) {
                             if (searchQuery.isEmpty()) {
                                 Text(
                                     text = stringResource(R.string.search_placeholder),
-                                    style = MaterialTheme.typography.bodyLarge,
+                                    style = appFont(17),
                                     color = BaryaTheme.colors.subtitleText
                                 )
                             }
@@ -316,7 +349,7 @@ fun LogScreen(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
                                 singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                textStyle = appFont(17).copy(
                                     color = BaryaTheme.colors.primaryText
                                 ),
                                 cursorBrush = SolidColor(BaryaTheme.colors.primaryText),
@@ -326,16 +359,15 @@ fun LogScreen(
                         if (searchQuery.isNotEmpty()) {
                             Box(
                                 modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
+                                    .size(40.dp, 44.dp)
                                     .clickable { searchQuery = "" },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    painter = painterResource(R.drawable.ic_close),
+                                    painter = painterResource(R.drawable.ic_sf_xmark_circle_fill),
                                     contentDescription = "Clear search",
                                     tint = BaryaTheme.colors.subtitleText,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
                         }
@@ -353,29 +385,30 @@ fun LogScreen(
                 if (filterMode != LogFilterMode.ALL) {
                     Surface(
                         shape = CircleShape,
-                        color = BaryaTheme.colors.secondaryBackground,
+                        color = Color.Transparent,
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable {
+                            .height(44.dp)
+                            .glass(CircleShape)
+                            .clip(CircleShape)                            .clickable {
                                 filterMode = LogFilterMode.ALL
                                 selectedCategoryFilterId = null
                             }
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier.fillMaxHeight().padding(start = 16.dp, end = 16.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Text(
                                 text = filterMode.tagLabel,
-                                style = MaterialTheme.typography.labelLarge,
+                                style = appFont(17, FontWeight.Medium),
                                 color = BaryaTheme.colors.primaryText
                             )
                             Icon(
-                                painter = painterResource(R.drawable.ic_close),
+                                painter = painterResource(R.drawable.ic_sf_xmark),
                                 contentDescription = "Remove filter",
                                 tint = BaryaTheme.colors.subtitleText,
-                                modifier = Modifier.size(13.dp)
+                                modifier = Modifier.size(12.dp)
                             )
                         }
                     }
@@ -387,12 +420,12 @@ fun LogScreen(
             Box {
                 val filterActive = !searchMode && filterMode != LogFilterMode.ALL
                 DimeGlassCircleButton(
-                    iconRes = if (searchMode) R.drawable.ic_close else R.drawable.ic_filter,
+                    iconRes = if (searchMode) R.drawable.ic_sf_xmark else R.drawable.ic_filter,
                     contentDescription = if (searchMode) "Close search" else "Filter logs",
                     containerColor = if (filterActive) {
-                        BaryaTheme.colors.primaryText.copy(alpha = 0.14f)
+                        BaryaTheme.colors.primaryText.copy(alpha = 0.25f)
                     } else {
-                        BaryaTheme.colors.secondaryBackground
+                        BaryaTheme.colors.glassTint
                     },
                     onClick = {
                         if (searchMode) {
@@ -404,19 +437,12 @@ fun LogScreen(
                     }
                 )
 
-                DropdownMenu(
-                    expanded = showFilterMenu,
-                    onDismissRequest = { showFilterMenu = false }
-                ) {
+                if (showFilterMenu) GlassPopoverMenu(onDismiss = { showFilterMenu = false }, alignment = Alignment.End) {
                     LogFilterMode.entries.forEach { mode ->
                         if (mode == LogFilterMode.TYPE && !settings.incomeTracking) return@forEach
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = mode.label,
-                                    fontWeight = if (filterMode == mode) FontWeight.Bold else FontWeight.Normal
-                                )
-                            },
+                        GlassPopoverRow(
+                            title = mode.label,
+                            selected = filterMode == mode,
                             onClick = {
                                 filterMode = mode
                                 if (mode == LogFilterMode.CATEGORY && selectedCategoryFilterId == null) {
@@ -442,29 +468,17 @@ fun LogScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 when (filterMode) {
                     LogFilterMode.CATEGORY -> {
                         categories.forEach { cat ->
-                            val active = selectedCategoryFilterId == cat.id
-                            val catColor = Color(cat.colorHex)
-                            Surface(
-                                shape = CircleShape,
-                                color = if (active) catColor.copy(alpha = 0.24f) else BaryaTheme.colors.secondaryBackground,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable { selectedCategoryFilterId = cat.id }
-                            ) {
-                                Text(
-                                    text = "${cat.emoji} ${cat.name}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (active) catColor else BaryaTheme.colors.primaryText,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                )
-                            }
+                            DimeChoicePill(
+                                label = "${cat.emoji} ${cat.name}",
+                                isSelected = selectedCategoryFilterId == cat.id,
+                                onClick = { selectedCategoryFilterId = cat.id }
+                            )
                         }
                     }
 
@@ -479,13 +493,7 @@ fun LogScreen(
                     }
 
                     LogFilterMode.TYPE -> {
-                        TransactionType.entries.forEach { t ->
-                            DimeChoicePill(
-                                label = t.label,
-                                isSelected = selectedTypeFilter == t,
-                                onClick = { selectedTypeFilter = t }
-                            )
-                        }
+                        com.dime.tracker.ui.dime.GlassSegmentedPicker(selectedTypeFilter, TransactionType.entries.map { it to it.label }, { selectedTypeFilter = it })
                     }
 
                     else -> Unit
@@ -493,7 +501,7 @@ fun LogScreen(
             }
         }
 
-        if (transactions.isEmpty() && !searchMode) {
+        if (transactions.isEmpty() && transfers.isEmpty() && !searchMode) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -501,7 +509,7 @@ fun LogScreen(
                 contentAlignment = Alignment.Center
             ) {
                 DimeEmptyState(
-                    iconRes = R.drawable.ic_tray,
+                    iconRes = R.drawable.ic_sf_tray,
                     title = stringResource(R.string.log_empty_title)
                 )
             }
@@ -526,10 +534,11 @@ fun LogScreen(
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
+                // Rows and day headers add 10 of their own, for 30 in all.
                 start = 20.dp,
                 end = 20.dp,
                 top = 4.dp,
-                bottom = navBottom + 96.dp
+                bottom = tabBarClearance()
             )
         ) {
             // 1:1 Dime Centered `LogInsightsView` Hero Header (`LogView.swift` lines 712–835)
@@ -543,15 +552,15 @@ fun LogScreen(
                     val heroParts = DimeAnalytics.splitCurrency(
                         amount = heroAmount,
                         currency = currency,
-                        showCents = settings.showCents,
-                        signed = effectiveMode == LogSummaryMode.NET_TOTAL,
-                        smartOmitZeroCents = true
+                        signed = effectiveMode == LogSummaryMode.NET_TOTAL
                     )
 
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 18.dp, bottom = 26.dp),
+                            .heightIn(min = 225.dp)
+                            .padding(bottom = 20.dp),
+                        verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Row(
@@ -561,7 +570,7 @@ fun LogScreen(
                             Box {
                                 Text(
                                     text = effectiveMode.heading,
-                                    style = MaterialTheme.typography.titleMedium,
+                                    style = appFont(20, FontWeight.Medium),
                                     color = BaryaTheme.colors.subtitleText,
                                     modifier = Modifier
                                         .clip(CircleShape)
@@ -572,18 +581,11 @@ fun LogScreen(
                                         }
                                         .padding(vertical = 4.dp, horizontal = 4.dp)
                                 )
-                                DropdownMenu(
-                                    expanded = showSummaryModeMenu,
-                                    onDismissRequest = { showSummaryModeMenu = false }
-                                ) {
+                                if (showSummaryModeMenu) GlassPopoverMenu(onDismiss = { showSummaryModeMenu = false }) {
                                     LogSummaryMode.entries.forEach { mode ->
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = mode.menuLabel,
-                                                    fontWeight = if (mode == effectiveMode) FontWeight.Bold else FontWeight.Normal
-                                                )
-                                            },
+                                        GlassPopoverRow(
+                                            title = mode.menuLabel,
+                                            selected = mode == effectiveMode,
                                             onClick = {
                                                 onSelectSummaryMode(mode)
                                                 showSummaryModeMenu = false
@@ -594,44 +596,17 @@ fun LogScreen(
                             }
 
                             Box {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = BaryaTheme.colors.secondaryBackground,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable { showTimeMenu = true }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Text(
-                                            text = selectedPeriod.dimeSubtitle,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = BaryaTheme.colors.primaryText
-                                        )
-                                        Icon(
-                                            painter = painterResource(R.drawable.ic_chevron_up_down),
-                                            contentDescription = "Change timeframe",
-                                            tint = BaryaTheme.colors.subtitleText,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                }
-
-                                DropdownMenu(
-                                    expanded = showTimeMenu,
-                                    onDismissRequest = { showTimeMenu = false }
-                                ) {
+                                GlassCapsuleButton(
+                                    title = selectedPeriod.dimeSubtitle,
+                                    trailingIcon = R.drawable.ic_sf_chevron_up_chevron_down,
+                                    onClick = { showTimeMenu = true },
+                                    style = appFont(20, FontWeight.Medium)
+                                )
+                                if (showTimeMenu) GlassPopoverMenu(onDismiss = { showTimeMenu = false }) {
                                     TimePeriod.entries.forEach { period ->
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = period.dimeSubtitle,
-                                                    fontWeight = if (period == selectedPeriod) FontWeight.Bold else FontWeight.Normal
-                                                )
-                                            },
+                                        GlassPopoverRow(
+                                            title = period.dimeSubtitle,
+                                            selected = period == selectedPeriod,
                                             onClick = {
                                                 onSelectPeriod(period)
                                                 showTimeMenu = false
@@ -642,11 +617,11 @@ fun LogScreen(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(1.dp))
 
                         DimeDualAmountText(
                             parts = heroParts,
-                            style = MaterialTheme.typography.displayLarge,
+                            style = appFont(65),
                             modifier = Modifier
                                 .clip(MaterialTheme.shapes.medium)
                                 .clickable {
@@ -663,47 +638,24 @@ fun LogScreen(
                         )
 
                         if (effectiveMode == LogSummaryMode.NET_TOTAL && (totalIncome > 0.0 || totalExpense > 0.0)) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            val outlineColor = BaryaTheme.colors.outline
+                            Spacer(modifier = Modifier.height(0.dp))
                             Row(
+                                modifier = Modifier.padding(bottom = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = DimeAnalytics.formatCurrency(totalIncome, currency, settings.showCents, signed = true),
-                                    style = MaterialTheme.typography.titleMedium,
+                                    text = DimeAnalytics.formatCurrency(totalIncome, currency, signed = true),
+                                    style = appFont(20, FontWeight.Medium),
                                     color = BaryaTheme.colors.incomeGreen
                                 )
-                                Canvas(modifier = Modifier.size(width = 2.dp, height = 15.dp)) {
-                                    drawLine(
-                                        color = outlineColor,
-                                        start = Offset(size.width / 2f, 0f),
-                                        end = Offset(size.width / 2f, size.height),
-                                        strokeWidth = 1.7.dp.toPx(),
-                                        cap = StrokeCap.Round,
-                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 5f), 0f)
-                                    )
-                                }
+                                Box(Modifier.size(1.7.dp, 15.dp).background(BaryaTheme.colors.outline, CircleShape))
                                 Text(
-                                    text = DimeAnalytics.formatCurrency(-totalExpense, currency, settings.showCents),
-                                    style = MaterialTheme.typography.titleMedium,
+                                    text = DimeAnalytics.formatCurrency(-totalExpense, currency),
+                                    style = appFont(20, FontWeight.Medium),
                                     color = BaryaTheme.colors.alertRed
                                 )
                             }
-                        }
-
-                        if (settings.showLogLineGraph && sparklinePoints.size >= 2) {
-                            Spacer(modifier = Modifier.height(16.dp))
-                            val sparkPositive = when (effectiveMode) {
-                                LogSummaryMode.TOTAL_INCOME -> true
-                                LogSummaryMode.TOTAL_SPENT -> false
-                                LogSummaryMode.NET_TOTAL -> sparklinePoints.last() >= sparklinePoints.first()
-                            }
-                            DimeSparklineGraph(
-                                points = sparklinePoints,
-                                isPositive = sparkPositive,
-                                modifier = Modifier.padding(horizontal = 44.dp)
-                            )
                         }
                     }
                 }
@@ -732,7 +684,7 @@ fun LogScreen(
                     )
                 }
                 item(key = "upcoming_spc", contentType = "day_spacer") {
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(20.dp))
                 }
             }
 
@@ -740,7 +692,7 @@ fun LogScreen(
             if (daySections.isEmpty() && !showingUpcomingSection) {
                 item(key = "empty_filtered", contentType = "empty") {
                     DimeEmptyState(
-                        iconRes = R.drawable.ic_tray,
+                        iconRes = R.drawable.ic_sf_tray,
                         title = if (filterMode == LogFilterMode.UPCOMING) "No upcoming logs"
                         else stringResource(R.string.log_empty_title),
                         actionLabel = if (filterMode == LogFilterMode.ALL) "Add Transaction" else null,
@@ -761,6 +713,7 @@ fun LogScreen(
                         contentType = { "tx_row" }
                     ) { tx ->
                         val editableTarget = transactionsById[tx.id] ?: tx
+                        Box(Modifier.animateItem()) {
                         DimeSingleTransactionRow(
                             transaction = tx,
                             category = categoriesById[tx.categoryId],
@@ -768,9 +721,21 @@ fun LogScreen(
                             isFuture = section.isFuture,
                             onClick = { onEditTransaction(editableTarget) }
                         )
+                        }
+                    }
+                    items(section.transfers, key = { "move_${it.id}" }, contentType = { "tx_row" }) { t ->
+                        TransactionRow(
+                            title = "${accounts.nameOf(t.fromAccountId)} → ${accounts.nameOf(t.toAccountId)}",
+                            subtitle = "Transfer",
+                            amount = DimeAnalytics.formatCurrency(t.amount, currency),
+                            amountColor = BaryaTheme.colors.subtitleText,
+                            icon = { CategoryIcon(category = null, income = false, transfer = true) },
+                            onClick = { undoing = t },
+                            modifier = Modifier.animateItem()
+                        )
                     }
                     item(key = "spc_${section.epochDay}", contentType = "day_spacer") {
-                        Spacer(modifier = Modifier.height(14.dp))
+                        Spacer(modifier = Modifier.height(20.dp))
                     }
                 }
             }
@@ -783,47 +748,12 @@ private fun DimeDayHeading(
     dateText: String,
     totalText: String
 ) {
-    val outlineColor = BaryaTheme.colors.outline
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 6.dp)
-            .padding(top = 8.dp, bottom = 4.dp)
-            .semantics(mergeDescendants = true) { heading() }
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = dateText,
-                style = MaterialTheme.typography.labelLarge,
-                color = BaryaTheme.colors.subtitleText
-            )
-            if (totalText.isNotEmpty()) {
-                Text(
-                    text = totalText,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = BaryaTheme.colors.subtitleText
-                )
-            }
-        }
-        Spacer(modifier = Modifier.height(5.dp))
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(2.dp)
-        ) {
-            drawLine(
-                color = outlineColor,
-                start = Offset(0f, size.height / 2f),
-                end = Offset(size.width, size.height / 2f),
-                strokeWidth = 1.3.dp.toPx(),
-                cap = StrokeCap.Round
-            )
-        }
-    }
+    // Dime's day header: title and total in 16 sp semibold, over a 1.3 dp rule.
+    DayHeader(
+        title = dateText,
+        total = totalText,
+        modifier = Modifier.padding(horizontal = 10.dp).semantics(mergeDescendants = true) { heading() }
+    )
 }
 
 @Composable
@@ -848,61 +778,29 @@ private fun DimeSingleTransactionRow(
 
     val amountText = if (settings.showPlusMinusSign) {
         if (transaction.type == TransactionType.INCOME) {
-            DimeAnalytics.formatCurrency(transaction.amount, settings.currency, settings.showCents, signed = true)
+            DimeAnalytics.formatCurrency(transaction.amount, settings.currency, signed = true)
         } else {
-            DimeAnalytics.formatCurrency(-transaction.amount, settings.currency, settings.showCents)
+            DimeAnalytics.formatCurrency(-transaction.amount, settings.currency)
         }
     } else {
-        DimeAnalytics.formatCurrency(transaction.amount, settings.currency, settings.showCents)
+        DimeAnalytics.formatCurrency(transaction.amount, settings.currency)
     }
 
-    val amountColor = when {
-        isFuture -> BaryaTheme.colors.subtitleText
-        transaction.type == TransactionType.INCOME -> BaryaTheme.colors.incomeGreen
-        else -> BaryaTheme.colors.primaryText
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(MaterialTheme.shapes.small)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 9.dp)
-            .semantics(mergeDescendants = true) {},
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        CategoryEmojiTile(
-            emoji = emoji,
-            colorHex = colorHex,
-            size = 44.dp,
-            showRepeatBadge = isRecurring
-        )
-
-        Spacer(modifier = Modifier.width(12.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = displayTitle,
-                style = MaterialTheme.typography.bodyLarge,
-                color = if (isFuture) BaryaTheme.colors.subtitleText else BaryaTheme.colors.primaryText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+    // Dime's `SingleTransactionView`: a 41 dp emoji tile, a 17 sp title over a 15 sp subtitle, and a 20 sp amount.
+    TransactionRow(
+        title = displayTitle,
+        subtitle = subtitle,
+        amount = amountText,
+        amountColor = if (transaction.type == TransactionType.INCOME) BaryaTheme.colors.incomeGreen else BaryaTheme.colors.primaryText,
+        icon = {
+            CategoryIcon(
+                emoji = emoji,
+                color = Color(colorHex),
+                future = isFuture
             )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (isFuture) BaryaTheme.colors.evenLighterText else BaryaTheme.colors.subtitleText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        Spacer(modifier = Modifier.width(10.dp))
-
-        Text(
-            text = amountText,
-            style = MaterialTheme.typography.titleMedium,
-            color = amountColor
-        )
-    }
+        },
+        onClick = onClick,
+        future = isFuture,
+        repeating = isRecurring
+    )
 }

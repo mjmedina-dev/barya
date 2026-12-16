@@ -1,13 +1,8 @@
 <resources>
-    <color name="widget_card_bg">#FF000000</color>
-    <color name="widget_border">#FF38383A</color>
+    <color name="widget_card_bg">#FF1C1C1E</color>
+    <color name="widget_border">#FF1C1C1E</color>
     <color name="widget_text_primary">#FFFFFFFF</color>
-    <color name="widget_subtitle">#FF98989F</color>
+    <color name="widget_subtitle">#FF8E8E93</color>
     <color name="widget_primary_btn_bg">#FFFFFFFF</color>
     <color name="widget_primary_btn_text">#FF1C1C1E</color>
-    <color name="widget_secondary_btn_text">#FFFFFFFF</color>
-    <color name="widget_secondary_btn_bg">#FF2C2C2E</color>
-    <color name="widget_income_accent">#FF30D158</color>
-    <color name="widget_pace_ahead">#FFFFB340</color>
-    <color name="widget_pace_over">#FFFF6961</color>
 </resources>

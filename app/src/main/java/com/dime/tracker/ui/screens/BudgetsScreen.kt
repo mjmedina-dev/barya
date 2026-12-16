@@ -1,18 +1,15 @@
 package com.dime.tracker.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,23 +25,22 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
+
+
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -54,7 +50,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -64,7 +59,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.dime.tracker.R
 import com.dime.tracker.model.AppSettings
 import com.dime.tracker.model.Budget
@@ -86,6 +80,14 @@ import com.dime.tracker.ui.components.DimeDualAmountText
 import com.dime.tracker.ui.components.DimeEmptyState
 import com.dime.tracker.ui.components.DimeGlassCircleButton
 import com.dime.tracker.ui.components.DimeInsightsCard
+import com.dime.tracker.ui.dime.appFont
+import com.dime.tracker.ui.dime.DimeAlertDialog
+import com.dime.tracker.ui.dime.DimeDatePicker
+import com.dime.tracker.ui.dime.DimeDatePickerDialog
+import com.dime.tracker.ui.dime.DimeTextButton
+import com.dime.tracker.ui.dime.glassTint
+import com.dime.tracker.ui.dime.DimeSwitch
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.dime.tracker.ui.theme.BaryaTheme
 import android.widget.Toast
 import java.time.DayOfWeek
@@ -101,19 +103,17 @@ import kotlin.math.max
 
 private enum class PlanSection(val label: String) {
     BUDGETS("Budgets"),
-    DEBTS("Debts")
+    DEBTS("Debts"),
+    GOALS("Goals")
 }
 
 private enum class DebtFilter(val label: String) {
-    ACTIVE("Active"),
     OWED_TO_ME("They Owe Me"),
     I_OWE("I Owe"),
     SETTLED("Settled")
 }
 
 private val DEBT_SHORT_DATE_FMT = DateTimeFormatter.ofPattern("d MMM", Locale.US)
-private val DEBT_FULL_DATE_FMT = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US)
-
 @Composable
 fun BudgetsScreen(
     overallBudgetStatus: BudgetStatus?,
@@ -124,17 +124,35 @@ fun BudgetsScreen(
     settings: AppSettings,
     onSaveBudget: (Budget) -> Unit,
     onDeleteBudget: (Long) -> Unit,
-    onSaveDebt: (Debt, Boolean) -> Unit,
-    onRecordDebtPayment: (Debt, Double, Boolean) -> Unit,
+    onSaveDebt: (Debt, Boolean, Long?) -> Unit,
+    onRecordDebtPayment: (Debt, Double, Boolean, Long?) -> Unit,
     onReopenDebt: (Debt) -> Unit,
-    onDeleteDebt: (Long) -> Unit,
+    onDeleteDebt: (Long, Boolean) -> Unit,
+    goals: List<com.dime.tracker.data.Goal> = emptyList(),
+    goalMoves: List<com.dime.tracker.data.GoalMove> = emptyList(),
+    onSaveGoal: (com.dime.tracker.data.Goal, Long?) -> Unit = { _, _ -> },
+    /** Deletes a goal, putting what it holds back into the account (null: none). */
+    onDeleteGoal: (goalId: Long, returnToAccountId: Long?) -> Unit = { _, _ -> },
+    /** Into a goal (positive) or out of it (negative), from or into the account (null: none). */
+    onMoveGoalMoney: (goalId: Long, amount: Double, accountId: Long?) -> Unit = { _, _, _ -> },
+    accounts: List<com.dime.tracker.data.Account> = emptyList(),
+    onSaveAccount: (com.dime.tracker.data.Account) -> Unit = {},
+    onDeleteAccount: (Long) -> Unit = {},
+    transfers: List<com.dime.tracker.data.Transfer> = emptyList(),
+    onMoveMoney: (fromAccountId: Long, toAccountId: Long, amount: Double) -> Unit = { _, _, _ -> },
+    onUndoTransfer: (com.dime.tracker.data.Transfer) -> Unit = {},
     openNewBudgetSignal: Int = 0,
     onConsumeNewBudgetSignal: () -> Unit = {},
+    onCreateCategory: (Category, (Long) -> Unit) -> Unit = { _, _ -> },
     today: LocalDate = LocalDate.now(),
     modifier: Modifier = Modifier
-) {
+) = androidx.compose.runtime.CompositionLocalProvider(LocalPlanAccounts provides accounts) {
     var activeSection by rememberSaveable { mutableStateOf(PlanSection.BUDGETS) }
-    var debtFilter by rememberSaveable { mutableStateOf(DebtFilter.ACTIVE) }
+    var debtFilter by rememberSaveable { mutableStateOf(DebtFilter.OWED_TO_ME) }
+    var newGoalSignal by remember { mutableIntStateOf(0) }
+    var showAccounts by remember { mutableStateOf(false) }
+    var editingAccount by remember { mutableStateOf<com.dime.tracker.data.Account?>(null) }
+    var movingMoney by remember { mutableStateOf(false) }
 
     var editingBudget by remember { mutableStateOf<Budget?>(null) }
     var showBudgetDialog by remember { mutableStateOf(false) }
@@ -143,6 +161,8 @@ fun BudgetsScreen(
     var showDebtEditor by remember { mutableStateOf(false) }
 
     var paymentTargetDebt by remember { mutableStateOf<Debt?>(null) }
+    // Asked about before it's reopened.
+    var reopening by remember { mutableStateOf<Debt?>(null) }
     var paymentPrefillFull by remember { mutableStateOf(false) }
 
     val currency = settings.currency
@@ -167,9 +187,8 @@ fun BudgetsScreen(
 
     val filteredDebts = remember(debts, debtFilter) {
         when (debtFilter) {
-            DebtFilter.ACTIVE -> debts.filter { !it.isSettled && it.remainingAmount > 0.005 }
-            DebtFilter.OWED_TO_ME -> debts.filter { it.direction == DebtDirection.OWED_TO_ME }
-            DebtFilter.I_OWE -> debts.filter { it.direction == DebtDirection.I_OWE }
+            DebtFilter.OWED_TO_ME -> debts.filter { it.direction == DebtDirection.OWED_TO_ME && !it.isSettled && it.remainingAmount > 0.005 }
+            DebtFilter.I_OWE -> debts.filter { it.direction == DebtDirection.I_OWE && !it.isSettled && it.remainingAmount > 0.005 }
             DebtFilter.SETTLED -> debts.filter { it.isSettled || it.remainingAmount <= 0.005 }
         }
     }
@@ -233,57 +252,27 @@ fun BudgetsScreen(
             .fillMaxSize()
             .background(BaryaTheme.colors.primaryBackground)
     ) {
-        // 1:1 Dime Plan Header: Section Switcher (Budgets | Debts) + Quick Add (+)
+        // Budgets, Debts and Goals, and adding one
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Surface(
-                shape = CircleShape,
-                color = BaryaTheme.colors.secondaryBackground
-            ) {
-                Row(modifier = Modifier.padding(4.dp)) {
-                    PlanSection.entries.forEach { section ->
-                        val selected = activeSection == section
-                        val labelText = if (section == PlanSection.DEBTS && debtSummary.activeCount > 0) {
-                            "${section.label} · ${debtSummary.activeCount}"
-                        } else {
-                            section.label
-                        }
-                        Box(
-                            modifier = Modifier
-                                .semantics {
-                                    this.selected = selected
-                                    if (selected) heading()
-                                }
-                                .clip(CircleShape)
-                                .background(
-                                    if (selected) BaryaTheme.colors.primaryBackground
-                                    else Color.Transparent
-                                )
-                                .clickable(role = Role.Tab) { activeSection = section }
-                                .padding(horizontal = 16.dp, vertical = 8.dp)
-                        ) {
-                            Text(
-                                text = labelText,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) BaryaTheme.colors.primaryText else BaryaTheme.colors.subtitleText
-                            )
-                        }
-                    }
-                }
-            }
+            com.dime.tracker.ui.dime.GlassSegmentedPicker(
+                activeSection, PlanSection.entries.map { it to it.label }, { activeSection = it },
+                modifier = Modifier.weight(1f, fill = false).padding(end = 12.dp), segmentPadding = 14.dp
+            )
 
             DimeGlassCircleButton(
                 iconRes = R.drawable.ic_plus,
-                contentDescription = if (activeSection == PlanSection.BUDGETS) "New budget" else "New debt",
+                contentDescription = when (activeSection) { PlanSection.BUDGETS -> "New budget"; PlanSection.DEBTS -> "New debt"; PlanSection.GOALS -> "New goal" },
                 onClick = {
                     if (activeSection == PlanSection.BUDGETS) {
                         openNewBudget()
+                    } else if (activeSection == PlanSection.GOALS) {
+                        newGoalSignal++
                     } else {
                         val defaultDir = if (debtFilter == DebtFilter.I_OWE) {
                             DebtDirection.I_OWE
@@ -296,13 +285,31 @@ fun BudgetsScreen(
             )
         }
 
-        if (activeSection == PlanSection.BUDGETS) {
+        androidx.compose.animation.Crossfade(targetState = activeSection, animationSpec = androidx.compose.animation.core.tween(220), label = "planSection") { shownSection ->
+        if (shownSection == PlanSection.GOALS) {
+            GoalsContent(
+                goals = goals,
+                settings = settings,
+                bottomPadding = com.dime.tracker.ui.dime.tabBarClearance(),
+                newGoalSignal = newGoalSignal,
+                onConsumeNewGoalSignal = { newGoalSignal = 0 },
+                moves = goalMoves,
+                onSave = onSaveGoal,
+                onDelete = onDeleteGoal,
+                accounts = accounts,
+                onMoveMoney = onMoveGoalMoney
+            )
+        } else if (shownSection == PlanSection.BUDGETS) {
             BudgetsContent(
                 overallBudgetStatus = overallBudgetStatus,
                 categoryBudgetStatuses = categoryBudgetStatuses,
                 tileRows = tileRows,
                 settings = settings,
                 navBottom = navBottom,
+                accounts = accounts,
+                onOpenAccounts = { showAccounts = true },
+                onNewAccount = { editingAccount = com.dime.tracker.data.Account(name = "") },
+                onMoveMoney = { movingMoney = true },
                 onOpenNewBudget = ::openNewBudget,
                 onEditBudget = { budget ->
                     editingBudget = budget
@@ -328,9 +335,50 @@ fun BudgetsScreen(
                     paymentTargetDebt = debt
                     paymentPrefillFull = full
                 },
-                onReopenDebt = onReopenDebt
+                onReopenDebt = { reopening = it }
             )
         }
+        }
+    }
+
+    if (showAccounts) {
+        AccountsSheet(
+            accounts = accounts,
+            transfers = transfers,
+            settings = settings,
+            savedInGoals = goals.sumOf { it.savedAmount },
+            netDebtPosition = debtSummary.netPosition,
+            onDismiss = { showAccounts = false },
+            onEdit = { editingAccount = it },
+            onMoveMoney = { movingMoney = true },
+            onUndoTransfer = onUndoTransfer
+        )
+    }
+
+    // After the sheet, so they open over it.
+    if (movingMoney) {
+        TransferDialog(
+            accounts,
+            currency.symbol,
+            money = { DimeAnalytics.formatCurrency(it, currency) },
+            onDismiss = { movingMoney = false }
+        ) { from, to, amount ->
+            onMoveMoney(from.id, to.id, amount)
+            movingMoney = false
+            // Back to the page, where the confirmation and its Undo show.
+            showAccounts = false
+        }
+    }
+
+    editingAccount?.let { account ->
+        AccountEditor(
+            initial = account,
+            currencySymbol = currency.symbol,
+            customTypes = accounts.map { it.type }.filter { it.source == null },
+            onDismiss = { editingAccount = null },
+            onSave = { onSaveAccount(it); editingAccount = null },
+            onDelete = if (account.id != 0L) ({ onDeleteAccount(account.id); editingAccount = null }) else null
+        )
     }
 
     if (showBudgetDialog && editingBudget != null) {
@@ -340,6 +388,7 @@ fun BudgetsScreen(
             existingBudgets = allBudgets,
             currencySymbol = currency.symbol,
             startWeekOnMonday = settings.startWeekOnMonday,
+            onCreateCategory = onCreateCategory,
             onDismiss = { showBudgetDialog = false },
             onSave = { updated ->
                 onSaveBudget(updated)
@@ -360,16 +409,26 @@ fun BudgetsScreen(
             existingPeople = existingPeople,
             currencySymbol = currency.symbol,
             onDismiss = { showDebtEditor = false },
-            onSave = { updated, alsoLog ->
-                onSaveDebt(updated, alsoLog)
+            onSave = { updated, alsoLog, accountId ->
+                onSaveDebt(updated, alsoLog, accountId)
                 showDebtEditor = false
             },
             onDelete = if (editingDebt!!.id != 0L) {
-                {
-                    onDeleteDebt(editingDebt!!.id)
+                { removeLinked ->
+                    onDeleteDebt(editingDebt!!.id, removeLinked)
                     showDebtEditor = false
                 }
             } else null
+        )
+    }
+
+    reopening?.let { debt ->
+        DimeAlertDialog(
+            onDismissRequest = { reopening = null },
+            title = { Text("Reopen This Debt?") },
+            text = { Text("The payment that settled it is undone. If it was logged, its entry is removed too.") },
+            dismissButton = { DimeTextButton(onClick = { reopening = null }) { Text("Cancel") } },
+            confirmButton = { DimeTextButton(onClick = { reopening = null; onReopenDebt(debt) }) { Text("Reopen") } }
         )
     }
 
@@ -378,13 +437,12 @@ fun BudgetsScreen(
             debt = paymentTargetDebt!!,
             prefillFull = paymentPrefillFull,
             currency = currency,
-            showCents = settings.showCents,
             onDismiss = { paymentTargetDebt = null },
-            onConfirm = { amount, alsoLog ->
+            onConfirm = { amount, alsoLog, accountId ->
                 val target = paymentTargetDebt
                 paymentTargetDebt = null
                 if (target != null) {
-                    onRecordDebtPayment(target, amount, alsoLog)
+                    onRecordDebtPayment(target, amount, alsoLog, accountId)
                 }
             }
         )
@@ -398,27 +456,14 @@ private fun BudgetsContent(
     tileRows: List<List<BudgetStatus>>,
     settings: AppSettings,
     navBottom: androidx.compose.ui.unit.Dp,
+    accounts: List<com.dime.tracker.data.Account>,
+    onOpenAccounts: () -> Unit,
+    onNewAccount: () -> Unit,
+    onMoveMoney: () -> Unit,
     onOpenNewBudget: () -> Unit,
     onEditBudget: (Budget) -> Unit
 ) {
     val currency = settings.currency
-
-    if (overallBudgetStatus == null && categoryBudgetStatuses.isEmpty()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(bottom = navBottom + 72.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            DimeEmptyState(
-                iconRes = R.drawable.ic_dime_budget,
-                title = stringResource(R.string.budgets_empty_title),
-                actionLabel = "Create Budget",
-                onAction = onOpenNewBudget
-            )
-        }
-        return
-    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -426,17 +471,35 @@ private fun BudgetsContent(
             start = 16.dp,
             end = 16.dp,
             top = 4.dp,
-            bottom = navBottom + 96.dp
+            bottom = com.dime.tracker.ui.dime.tabBarClearance()
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item(key = "accounts", contentType = "accounts") {
+            // Twice the space between budgets, so the accounts read as their own group.
+            Box(Modifier.padding(bottom = 12.dp)) {
+                AccountsCard(accounts, settings, onOpen = onOpenAccounts, onNewAccount = onNewAccount, onMoveMoney = onMoveMoney)
+            }
+        }
+
+        if (overallBudgetStatus == null && categoryBudgetStatuses.isEmpty()) {
+            item(key = "empty", contentType = "empty") {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    DimeEmptyState(
+                        iconRes = R.drawable.ic_dime_budget,
+                        title = stringResource(R.string.budgets_empty_title),
+                        actionLabel = "Create Budget",
+                        onAction = onOpenNewBudget
+                    )
+                }
+            }
+        }
+
         if (overallBudgetStatus != null) {
             item(key = "overall_budget", contentType = "overall_budget") {
                 val diffParts = DimeAnalytics.splitCurrency(
                     amount = abs(overallBudgetStatus.remaining),
-                    currency = currency,
-                    showCents = settings.showCents,
-                    smartOmitZeroCents = true
+                    currency = currency
                 )
                 val meterColor = if (overallBudgetStatus.isOverBudget) {
                     BaryaTheme.colors.budgetRed
@@ -455,8 +518,7 @@ private fun BudgetsContent(
                     ) {
                         Text(
                             text = "Overall",
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.SemiBold,
+                            style = appFont(17, FontWeight.SemiBold),
                             color = BaryaTheme.colors.primaryText,
                             modifier = Modifier.semantics { heading() }
                         )
@@ -465,8 +527,8 @@ private fun BudgetsContent(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = "${overallBudgetStatus.cycleRangeLabel} · ${overallBudgetStatus.daysRemainingInPeriod}d left",
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = if (overallBudgetStatus.daysRemainingInPeriod == 1) "Last day" else "${overallBudgetStatus.daysRemainingInPeriod} days left",
+                                style = appFont(15, FontWeight.Medium),
                                 color = BaryaTheme.colors.subtitleText
                             )
                             if (overallBudgetStatus.isOverBudget) {
@@ -483,7 +545,7 @@ private fun BudgetsContent(
                     ) {
                         DimeDualAmountText(
                             parts = diffParts,
-                            style = MaterialTheme.typography.displaySmall,
+                            style = appFont(34, FontWeight.SemiBold),
                             digitColor = if (overallBudgetStatus.isOverBudget) {
                                 BaryaTheme.colors.budgetRed
                             } else {
@@ -492,13 +554,13 @@ private fun BudgetsContent(
                         )
                         Text(
                             text = if (overallBudgetStatus.isOverBudget) "over" else "left",
-                            style = MaterialTheme.typography.bodyLarge,
+                            style = appFont(17, FontWeight.Medium),
                             color = BaryaTheme.colors.subtitleText,
                             modifier = Modifier.padding(bottom = 4.dp)
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     DimeBudgetMeter(
                         progressRatio = overallBudgetStatus.progressRatio,
@@ -511,43 +573,23 @@ private fun BudgetsContent(
 
                     val safeStr = DimeAnalytics.formatCurrency(
                         overallBudgetStatus.dailySafeAllowance,
-                        currency,
-                        showCents = false
+                        currency
                     )
                     val spentStr = DimeAnalytics.formatCurrency(
                         overallBudgetStatus.spent,
-                        currency,
-                        settings.showCents
+                        currency
                     )
                     val limitStr = DimeAnalytics.formatCurrency(
                         overallBudgetStatus.limit,
-                        currency,
-                        showCents = false
+                        currency
                     )
-                    val lentSuffix = if (overallBudgetStatus.lentOut > 0.005) {
-                        val lentStr = DimeAnalytics.formatCurrency(
-                            overallBudgetStatus.lentOut,
-                            currency,
-                            showCents = false
-                        )
-                        " · $lentStr lent"
-                    } else ""
-                    val scheduledSuffix = if (overallBudgetStatus.scheduled > 0.005) {
-                        val schedStr = DimeAnalytics.formatCurrency(
-                            overallBudgetStatus.scheduled,
-                            currency,
-                            showCents = false
-                        )
-                        " · $schedStr scheduled"
-                    } else ""
-                    Text(
-                        text = if (overallBudgetStatus.isOverBudget) {
-                            "$spentStr of $limitStr spent$lentSuffix$scheduledSuffix"
-                        } else {
-                            "$safeStr/day · $spentStr of $limitStr spent$lentSuffix$scheduledSuffix"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = BaryaTheme.colors.subtitleText
+                    Text("$spentStr spent of $limitStr", style = appFont(15, FontWeight.Medium), color = BaryaTheme.colors.subtitleText)
+                    // On the last day, what's left is the day's.
+                    if (!overallBudgetStatus.isOverBudget && overallBudgetStatus.daysRemainingInPeriod > 1) Text(
+                        "$safeStr a day for ${overallBudgetStatus.daysRemainingInPeriod} days",
+                        style = appFont(15, FontWeight.Medium),
+                        color = BaryaTheme.colors.subtitleText,
+                        modifier = Modifier.padding(top = 2.dp)
                     )
                 }
             }
@@ -597,48 +639,15 @@ private fun DebtsContent(
     val currency = settings.currency
 
     if (allDebts.isEmpty()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(bottom = navBottom + 72.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                DimeEmptyState(
-                    iconRes = R.drawable.ic_sf_debt,
-                    title = stringResource(R.string.debts_empty_title)
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Surface(
-                        shape = CircleShape,
-                        color = BaryaTheme.colors.darkBackground,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { onOpenNewDebt(DebtDirection.OWED_TO_ME) }
-                    ) {
-                        Text(
-                            text = "+ They Owe Me",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = BaryaTheme.colors.lightIcon,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
-                        )
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = BaryaTheme.colors.secondaryBackground,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { onOpenNewDebt(DebtDirection.I_OWE) }
-                    ) {
-                        Text(
-                            text = "+ I Owe",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = BaryaTheme.colors.primaryText,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
-                        )
-                    }
-                }
-            }
+        com.dime.tracker.ui.components.PlanEmptyBox {
+            DimeEmptyState(
+                iconRes = R.drawable.ic_sf_debt,
+                title = stringResource(R.string.debts_empty_title),
+                actionLabel = "They Owe Me",
+                onAction = { onOpenNewDebt(DebtDirection.OWED_TO_ME) },
+                secondaryActionLabel = "I Owe",
+                onSecondaryAction = { onOpenNewDebt(DebtDirection.I_OWE) }
+            )
         }
         return
     }
@@ -649,7 +658,7 @@ private fun DebtsContent(
             start = 16.dp,
             end = 16.dp,
             top = 4.dp,
-            bottom = navBottom + 96.dp
+            bottom = com.dime.tracker.ui.dime.tabBarClearance()
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -657,9 +666,7 @@ private fun DebtsContent(
             val netParts = DimeAnalytics.splitCurrency(
                 amount = debtSummary.netPosition,
                 currency = currency,
-                showCents = settings.showCents,
-                signed = abs(debtSummary.netPosition) > 0.005,
-                smartOmitZeroCents = true
+                signed = abs(debtSummary.netPosition) > 0.005
             )
             val netDigitColor = when {
                 debtSummary.netPosition > 0.005 -> BaryaTheme.colors.incomeGreen
@@ -675,13 +682,13 @@ private fun DebtsContent(
                 ) {
                     Text(
                         text = "Net Debt Position",
-                        style = MaterialTheme.typography.labelLarge,
+                        style = appFont(15, FontWeight.Medium),
                         color = BaryaTheme.colors.subtitleText,
                         modifier = Modifier.semantics { heading() }
                     )
                     Text(
-                        text = "${debtSummary.activeCount} active · ${debtSummary.settledCount} settled",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = "${debtSummary.activeCount} active",
+                        style = appFont(15, FontWeight.Medium),
                         color = BaryaTheme.colors.subtitleText
                     )
                 }
@@ -690,39 +697,39 @@ private fun DebtsContent(
 
                 DimeDualAmountText(
                     parts = netParts,
-                    style = MaterialTheme.typography.displaySmall,
+                    style = appFont(34, FontWeight.SemiBold),
                     digitColor = netDigitColor
                 )
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = BaryaTheme.colors.secondaryBackground,
+                        shape = RoundedCornerShape(14.dp),
+                        color = BaryaTheme.colors.glassTint,
+                        border = if (selectedFilter == DebtFilter.OWED_TO_ME) androidx.compose.foundation.BorderStroke(1.5.dp, BaryaTheme.colors.primaryText.copy(alpha = 0.6f)) else null,
                         modifier = Modifier
                             .weight(1f)
-                            .clip(MaterialTheme.shapes.medium)
-                            .clickable { onSelectFilter(DebtFilter.OWED_TO_ME) }
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(role = Role.Button) { onSelectFilter(DebtFilter.OWED_TO_ME) }
+                            .semantics { selected = selectedFilter == DebtFilter.OWED_TO_ME }
                     ) {
-                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
                             Text(
                                 text = "They Owe Me",
-                                style = MaterialTheme.typography.labelMedium,
+                                style = appFont(15, FontWeight.Medium),
                                 color = BaryaTheme.colors.subtitleText
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 text = DimeAnalytics.formatCurrency(
                                     amount = debtSummary.totalOwedToMe,
-                                    currency = currency,
-                                    showCents = settings.showCents
+                                    currency = currency
                                 ),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
+                                style = appFont(17, FontWeight.SemiBold),
                                 color = BaryaTheme.colors.incomeGreen,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -731,28 +738,28 @@ private fun DebtsContent(
                     }
 
                     Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = BaryaTheme.colors.secondaryBackground,
+                        shape = RoundedCornerShape(14.dp),
+                        color = BaryaTheme.colors.glassTint,
+                        border = if (selectedFilter == DebtFilter.I_OWE) androidx.compose.foundation.BorderStroke(1.5.dp, BaryaTheme.colors.primaryText.copy(alpha = 0.6f)) else null,
                         modifier = Modifier
                             .weight(1f)
-                            .clip(MaterialTheme.shapes.medium)
-                            .clickable { onSelectFilter(DebtFilter.I_OWE) }
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(role = Role.Button) { onSelectFilter(DebtFilter.I_OWE) }
+                            .semantics { selected = selectedFilter == DebtFilter.I_OWE }
                     ) {
-                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
                             Text(
                                 text = "I Owe",
-                                style = MaterialTheme.typography.labelMedium,
+                                style = appFont(15, FontWeight.Medium),
                                 color = BaryaTheme.colors.subtitleText
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 text = DimeAnalytics.formatCurrency(
                                     amount = debtSummary.totalIOwe,
-                                    currency = currency,
-                                    showCents = settings.showCents
+                                    currency = currency
                                 ),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
+                                style = appFont(17, FontWeight.SemiBold),
                                 color = BaryaTheme.colors.alertRed,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -763,27 +770,30 @@ private fun DebtsContent(
             }
         }
 
-        item(key = "debt_filter_row", contentType = "debt_filters") {
+        // The boxes above choose whose debts are listed; the settled ones are a tap away.
+        val showsSettled = selectedFilter == DebtFilter.SETTLED
+        if (showsSettled || debtSummary.settledCount > 0) item(key = "debt_settled_link", contentType = "debt_settled_link") {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                DebtFilter.entries.forEach { filter ->
-                    DimeChoicePill(
-                        label = filter.label,
-                        isSelected = selectedFilter == filter,
-                        onClick = { onSelectFilter(filter) }
-                    )
-                }
+                Text(selectedFilter.label, style = appFont(15, FontWeight.SemiBold), color = BaryaTheme.colors.subtitleText)
+                Text(
+                    if (showsSettled) "Show active" else "Settled (${debtSummary.settledCount})",
+                    style = appFont(15, FontWeight.SemiBold),
+                    color = BaryaTheme.colors.primaryText,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(role = Role.Button) { onSelectFilter(if (showsSettled) DebtFilter.OWED_TO_ME else DebtFilter.SETTLED) }
+                        .padding(horizontal = 8.dp, vertical = 12.dp)
+                )
             }
         }
 
         if (filteredDebts.isEmpty()) {
             item(key = "debt_filter_empty", contentType = "empty") {
                 val emptyMsg = when (selectedFilter) {
-                    DebtFilter.ACTIVE -> "No active debts right now"
                     DebtFilter.OWED_TO_ME -> "Nobody owes you right now"
                     DebtFilter.I_OWE -> "You don't owe anyone right now"
                     DebtFilter.SETTLED -> "No settled debts yet"
@@ -812,6 +822,7 @@ private fun DebtsContent(
                 key = { "debt_${it.id}" },
                 contentType = { "debt_card" }
             ) { debt ->
+                Box(Modifier.animateItem()) {
                 DebtItemCard(
                     debt = debt,
                     settings = settings,
@@ -821,6 +832,7 @@ private fun DebtsContent(
                     onSettleFull = { onRecordPayment(debt, true) },
                     onReopen = { onReopenDebt(debt) }
                 )
+                }
             }
         }
     }
@@ -854,7 +866,7 @@ private fun DebtItemCard(
 
     DimeInsightsCard(
         onClick = onClick,
-        padding = PaddingValues(15.dp)
+        padding = PaddingValues(16.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -875,8 +887,7 @@ private fun DebtItemCard(
                 ) {
                     Text(
                         text = debt.personName,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.SemiBold,
+                        style = appFont(17, FontWeight.SemiBold),
                         color = BaryaTheme.colors.primaryText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -890,8 +901,7 @@ private fun DebtItemCard(
                     ) {
                         Text(
                             text = debt.direction.badgeLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
+                            style = appFont(13, FontWeight.SemiBold),
                             color = accentColor
                         )
                     }
@@ -905,7 +915,7 @@ private fun DebtItemCard(
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = subtitleParts.joinToString(" · "),
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = appFont(15, FontWeight.Medium),
                         color = if (overdue) BaryaTheme.colors.alertRed else BaryaTheme.colors.subtitleText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -913,31 +923,29 @@ private fun DebtItemCard(
                 }
             }
 
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(12.dp))
 
             Column(horizontalAlignment = Alignment.End) {
                 if (debt.isSettled || debt.remainingAmount <= 0.005) {
                     Text(
                         text = "Settled",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                        style = appFont(17, FontWeight.SemiBold),
                         color = BaryaTheme.colors.incomeGreen
                     )
                     Text(
-                        text = DimeAnalytics.formatCurrency(debt.totalAmount, currency, settings.showCents),
-                        style = MaterialTheme.typography.labelMedium,
+                        text = DimeAnalytics.formatCurrency(debt.totalAmount, currency),
+                        style = appFont(15, FontWeight.Medium),
                         color = BaryaTheme.colors.subtitleText
                     )
                 } else {
                     Text(
-                        text = DimeAnalytics.formatCurrency(debt.remainingAmount, currency, settings.showCents),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                        text = DimeAnalytics.formatCurrency(debt.remainingAmount, currency),
+                        style = appFont(17, FontWeight.SemiBold),
                         color = accentColor
                     )
                     Text(
-                        text = "of ${DimeAnalytics.formatCurrency(debt.totalAmount, currency, showCents = false)}",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = "of ${DimeAnalytics.formatCurrency(debt.totalAmount, currency)}",
+                        style = appFont(15, FontWeight.Medium),
                         color = BaryaTheme.colors.subtitleText
                     )
                 }
@@ -950,10 +958,10 @@ private fun DebtItemCard(
             progressRatio = debt.progressRatio,
             fillColor = if (debt.isSettled) BaryaTheme.colors.incomeGreen else Color(debt.colorHex),
             elapsedRatio = null,
-            height = 9.dp
+            height = 14.dp
         )
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -962,8 +970,7 @@ private fun DebtItemCard(
         ) {
             val paidStr = DimeAnalytics.formatCurrency(
                 amount = if (debt.isSettled) debt.totalAmount else debt.paidAmount,
-                currency = currency,
-                showCents = settings.showCents
+                currency = currency
             )
             Text(
                 text = if (debt.isSettled) {
@@ -973,58 +980,18 @@ private fun DebtItemCard(
                 } else {
                     "No payments yet"
                 },
-                style = MaterialTheme.typography.labelMedium,
-                color = BaryaTheme.colors.subtitleText
+                style = appFont(15, FontWeight.Medium),
+                color = BaryaTheme.colors.subtitleText,
+                maxLines = 2,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (debt.isSettled || debt.remainingAmount <= 0.005) {
-                    Surface(
-                        shape = CircleShape,
-                        color = BaryaTheme.colors.secondaryBackground,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(onClick = onReopen)
-                    ) {
-                        Text(
-                            text = "Reopen",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = BaryaTheme.colors.primaryText,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
-                    }
+                    CardChip("Reopen", BaryaTheme.colors.glassTint, BaryaTheme.colors.primaryText, onReopen)
                 } else {
-                    Surface(
-                        shape = CircleShape,
-                        color = BaryaTheme.colors.secondaryBackground,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(onClick = onRecordPayment)
-                    ) {
-                        Text(
-                            text = "Pay Part",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = BaryaTheme.colors.primaryText,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = BaryaTheme.colors.darkBackground,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(onClick = onSettleFull)
-                    ) {
-                        Text(
-                            text = "Settle",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = BaryaTheme.colors.lightIcon,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
-                    }
+                    CardChip("Pay Part", BaryaTheme.colors.glassTint, BaryaTheme.colors.primaryText, onRecordPayment)
+                    CardChip("Settle", BaryaTheme.colors.darkBackground, BaryaTheme.colors.lightIcon, onSettleFull)
                 }
             }
         }
@@ -1038,8 +1005,8 @@ private fun DebtEditorDialog(
     existingPeople: List<String>,
     currencySymbol: String,
     onDismiss: () -> Unit,
-    onSave: (Debt, Boolean) -> Unit,
-    onDelete: (() -> Unit)?
+    onSave: (Debt, Boolean, Long?) -> Unit,
+    onDelete: ((Boolean) -> Unit)?
 ) {
     val colors = BaryaTheme.colors
     val isNew = initial.id == 0L
@@ -1052,29 +1019,33 @@ private fun DebtEditorDialog(
     var dueEpochDay by remember(initial) { mutableStateOf(initial.dueEpochDay) }
     var totalAmountText by remember(initial) {
         mutableStateOf(
-            if (initial.totalAmount <= 0.0) ""
-            else if (initial.totalAmount % 1.0 == 0.0) initial.totalAmount.toLong().toString()
-            else "%.2f".format(Locale.US, initial.totalAmount).trimEnd('0').trimEnd('.')
+            if (initial.totalAmount <= 0.0) "" else DimeAnalytics.amountInputText(initial.totalAmount)
         )
     }
     var paidAmountText by remember(initial) {
         mutableStateOf(
-            if (initial.paidAmount <= 0.0) ""
-            else if (initial.paidAmount % 1.0 == 0.0) initial.paidAmount.toLong().toString()
-            else "%.2f".format(Locale.US, initial.paidAmount).trimEnd('0').trimEnd('.')
+            if (initial.paidAmount <= 0.0) "" else DimeAnalytics.amountInputText(initial.paidAmount)
         )
     }
     var alsoLogTransaction by remember { mutableStateOf(false) }
+    val debtAccounts = LocalPlanAccounts.current
+    var accountId by remember { mutableStateOf(debtAccounts.firstOrNull()?.id) }
     var showDueDatePicker by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
 
-    val parsedTotal = totalAmountText.toDoubleOrNull() ?: 0.0
-    val parsedPaid = (paidAmountText.toDoubleOrNull() ?: 0.0).coerceIn(0.0, parsedTotal.coerceAtLeast(0.0))
+    val parsedTotal = DimeAnalytics.parseAmountInput(totalAmountText) ?: 0.0
+    val parsedPaid = (DimeAnalytics.parseAmountInput(paidAmountText) ?: 0.0).coerceIn(0.0, parsedTotal.coerceAtLeast(0.0))
+    val paidDelta = if (isNew) 0.0 else DimeAnalytics.roundToCents(parsedPaid - initial.paidAmount)
+    val selectedAccount = debtAccounts.firstOrNull { it.id == accountId }
+    val lendingOverdraft = isNew && direction == DebtDirection.OWED_TO_ME &&
+        selectedAccount != null && selectedAccount.type.source != com.dime.tracker.model.MoneySource.CREDIT_CARD &&
+        parsedTotal > selectedAccount.balance + 0.005
     val canSave = personName.trim().isNotEmpty() && parsedTotal > 0.0
 
-    AlertDialog(
+    DimeAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.primaryBackground,
-        shape = MaterialTheme.shapes.large,
+        shape = RoundedCornerShape(22.dp),
         title = {
             Text(
                 text = if (isNew) "Log Debt" else "Edit Debt",
@@ -1084,216 +1055,83 @@ private fun DebtEditorDialog(
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = com.dime.tracker.ui.dime.FormSpacing
             ) {
-                // Two-way Direction Switcher: Other people's debt vs Your own debt
-                Surface(
-                    shape = CircleShape,
-                    color = colors.secondaryBackground,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(modifier = Modifier.padding(4.dp)) {
-                        DebtDirection.entries.forEach { candidate ->
-                            val selected = direction == candidate
-                            val selTint = if (candidate == DebtDirection.OWED_TO_ME) {
-                                colors.incomeGreen
-                            } else {
-                                colors.alertRed
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(CircleShape)
-                                    .background(if (selected) colors.primaryBackground else Color.Transparent)
-                                    .clickable { direction = candidate }
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = candidate.label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) selTint else colors.subtitleText
-                                )
-                            }
-                        }
-                    }
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    com.dime.tracker.ui.dime.GlassSegmentedPicker(direction, DebtDirection.entries.map { it to it.label }, { direction = it })
                 }
 
-                OutlinedTextField(
-                    value = personName,
-                    onValueChange = { if (it.length <= 50) personName = it },
-                    label = {
-                        Text(
-                            if (direction == DebtDirection.OWED_TO_ME) "Who owes you?"
-                            else "Who do you owe?"
+                com.dime.tracker.ui.dime.AmountField("Total Amount", totalAmountText, currencySymbol, { totalAmountText = it })
+
+                com.dime.tracker.ui.dime.FormCard {
+                    com.dime.tracker.ui.dime.TextRow(
+                        if (direction == DebtDirection.OWED_TO_ME) "Who Owes You" else "Who You Owe",
+                        personName, { if (it.length <= 50) personName = it }, "Name"
+                    )
+                    if (isNew && existingPeople.isNotEmpty() && existingPeople.none { it.equals(personName, ignoreCase = true) }) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            existingPeople.forEach { person -> DimeChoicePill(label = person, isSelected = false, onClick = { personName = person }) }
+                        }
+                    }
+                    com.dime.tracker.ui.dime.FormDivider()
+                    com.dime.tracker.ui.dime.TextRow(
+                        "What For", note, { if (it.length <= 80) note = it }, "Optional",
+                        keyboardOptions = KeyboardOptions(imeAction = if (isNew) androidx.compose.ui.text.input.ImeAction.Done else androidx.compose.ui.text.input.ImeAction.Next)
+                    )
+                    if (!isNew) {
+                        com.dime.tracker.ui.dime.FormDivider()
+                        com.dime.tracker.ui.dime.TextRow(
+                            "Already Paid ($currencySymbol)", paidAmountText, { if (DimeAnalytics.isAmountInput(it)) paidAmountText = it }, "0",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = androidx.compose.ui.text.input.ImeAction.Done)
                         )
-                    },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                if (existingPeople.isNotEmpty() && isNew) {
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        existingPeople.forEach { person ->
-                            val active = personName.equals(person, ignoreCase = true)
-                            DimeChoicePill(
-                                label = person,
-                                isSelected = active,
-                                onClick = { personName = person }
-                            )
-                        }
                     }
                 }
 
-                OutlinedTextField(
-                    value = totalAmountText,
-                    onValueChange = { next ->
-                        if (next.isEmpty() || next.matches(Regex("^\\d*\\.?\\d{0,2}$"))) {
-                            totalAmountText = next
+                com.dime.tracker.ui.dime.FormCard {
+                    if (isNew && debtAccounts.isNotEmpty()) {
+                        DebtAccountPicker(if (direction == DebtDirection.OWED_TO_ME) "Lent From" else "Received Into", debtAccounts, accountId) { accountId = it }
+                        com.dime.tracker.ui.dime.FormDivider()
+                    } else if (!isNew && debtAccounts.isNotEmpty() && kotlin.math.abs(paidDelta) > 0.005) {
+                        val label = when {
+                            paidDelta > 0.0 && direction == DebtDirection.OWED_TO_ME -> "Received Into"
+                            paidDelta > 0.0 -> "Paid From"
+                            direction == DebtDirection.OWED_TO_ME -> "Take Back From"
+                            else -> "Put Back Into"
                         }
-                    },
-                    label = { Text("Total Amount ($currencySymbol)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                if (!isNew) {
-                    OutlinedTextField(
-                        value = paidAmountText,
-                        onValueChange = { next ->
-                            if (next.isEmpty() || next.matches(Regex("^\\d*\\.?\\d{0,2}$"))) {
-                                paidAmountText = next
-                            }
-                        },
-                        label = { Text("Already Paid ($currencySymbol)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier.fillMaxWidth()
+                        DebtAccountPicker(label, debtAccounts, accountId) { accountId = it }
+                        com.dime.tracker.ui.dime.FormDivider()
+                    }
+                    com.dime.tracker.ui.dime.DateRow("Due Date", dueEpochDay?.let(LocalDate::ofEpochDay), onClick = { showDueDatePicker = true }, onClear = { dueEpochDay = null })
+                    com.dime.tracker.ui.dime.FormDivider()
+                    com.dime.tracker.ui.dime.EmojiRow(emoji, DimeColorPalette.debtEmojis) { emoji = it }
+                }
+                if (lendingOverdraft) {
+                    com.dime.tracker.ui.dime.FormNote(
+                        "This will bring ${selectedAccount?.name.orEmpty()} below ${currencySymbol}0.",
+                        error = true
                     )
                 }
 
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { if (it.length <= 80) note = it },
-                    label = { Text("What for? (Optional)") },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                // Optional Due Date Row
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                if (isNew && debtAccounts.isEmpty()) {
                     Surface(
-                        shape = CircleShape,
-                        color = colors.secondaryBackground,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { showDueDatePicker = true }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_calendar),
-                                contentDescription = null,
-                                tint = colors.primaryText,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = dueEpochDay?.let {
-                                    "Due ${LocalDate.ofEpochDay(it).format(DEBT_FULL_DATE_FMT)}"
-                                } ?: "Set Due Date (Optional)",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.primaryText
-                            )
-                        }
-                    }
-
-                    if (dueEpochDay != null) {
-                        DimeGlassCircleButton(
-                            iconRes = R.drawable.ic_close,
-                            contentDescription = "Clear due date",
-                            size = 34.dp,
-                            iconSize = 14.dp,
-                            onClick = { dueEpochDay = null }
-                        )
-                    }
-                }
-
-                Text("Icon & Color", style = MaterialTheme.typography.labelLarge, color = colors.subtitleText)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    DimeColorPalette.debtEmojis.forEach { candidate ->
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(MaterialTheme.shapes.small)
-                                .background(
-                                    if (emoji == candidate) colors.darkBackground
-                                    else colors.secondaryBackground
-                                )
-                                .clickable { emoji = candidate },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(text = candidate, fontSize = 17.sp)
-                        }
-                    }
-                }
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    DimeColorPalette.categoryColors.take(12).forEach { candidateColor ->
-                        val selected = colorHex == candidateColor
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .background(Color(candidateColor))
-                                .then(
-                                    if (selected) Modifier.border(2.5.dp, colors.primaryText, CircleShape)
-                                    else Modifier
-                                )
-                                .clickable { colorHex = candidateColor }
-                        )
-                    }
-                }
-
-                if (isNew) {
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = colors.secondaryBackground,
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.primaryText.copy(alpha = 0.06f),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(MaterialTheme.shapes.medium)
+                            .clip(RoundedCornerShape(16.dp))
                             .clickable { alsoLogTransaction = !alsoLogTransaction }
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "Also log in Transactions",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
+                                    style = appFont(15, FontWeight.SemiBold),
                                     color = colors.primaryText
                                 )
                                 Text(
@@ -1302,11 +1140,11 @@ private fun DebtEditorDialog(
                                     } else {
                                         "Records cash borrowed as Income"
                                     },
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = appFont(15, FontWeight.Medium),
                                     color = colors.subtitleText
                                 )
                             }
-                            Switch(
+                            DimeSwitch(
                                 checked = alsoLogTransaction,
                                 onCheckedChange = { alsoLogTransaction = it },
                                 colors = SwitchDefaults.colors(
@@ -1319,59 +1157,83 @@ private fun DebtEditorDialog(
                 }
 
                 if (onDelete != null) {
-                    var confirmDelete by remember { mutableStateOf(false) }
-                    TextButton(
-                        onClick = {
-                            if (confirmDelete) onDelete() else confirmDelete = true
-                        },
-                        modifier = Modifier.align(Alignment.Start)
-                    ) {
-                        Text(
-                            text = if (confirmDelete) "Tap again to confirm delete" else "Delete Debt",
-                            color = colors.alertRed
-                        )
-                    }
+                    DimeTextButton(onClick = { confirmDelete = true }) { Text("Delete Debt", color = colors.alertRed) }
                 }
             }
         },
         confirmButton = {
-            Surface(
-                shape = CircleShape,
-                color = if (canSave) colors.darkBackground else colors.secondaryBackground,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(enabled = canSave) {
-                        val isNowSettled = !isNew && (parsedTotal - parsedPaid) <= 0.005
-                        onSave(
-                            initial.copy(
-                                personName = personName.trim(),
-                                note = note.trim(),
-                                emoji = emoji,
-                                colorHex = colorHex,
-                                totalAmount = parsedTotal,
-                                paidAmount = if (isNew) 0.0 else if (isNowSettled) parsedTotal else parsedPaid,
-                                direction = direction,
-                                dueEpochDay = dueEpochDay,
-                                isSettled = isNowSettled
-                            ),
-                            alsoLogTransaction
-                        )
-                    }
+            DimeTextButton(
+                enabled = canSave,
+                onClick = {
+                    val isNowSettled = !isNew && (parsedTotal - parsedPaid) <= 0.005
+                    onSave(
+                        initial.copy(
+                            personName = personName.trim(),
+                            note = note.trim(),
+                            emoji = emoji,
+                            colorHex = colorHex,
+                            totalAmount = parsedTotal,
+                            paidAmount = if (isNew) 0.0 else if (isNowSettled) parsedTotal else parsedPaid,
+                            direction = direction,
+                            dueEpochDay = dueEpochDay,
+                            isSettled = isNowSettled,
+                            // Settled here: reopening goes back to what was paid before this edit settled it.
+                            paidBeforeSettle = when {
+                                !isNowSettled -> null
+                                initial.isSettled -> initial.paidBeforeSettle
+                                else -> initial.paidAmount
+                            }
+                        ),
+                        alsoLogTransaction || (isNew && accountId != null) || (!isNew && kotlin.math.abs(paidDelta) > 0.005 && accountId != null),
+                        accountId
+                    )
+                }
             ) {
-                Text(
-                    text = "Save",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (canSave) colors.lightIcon else colors.subtitleText,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
-                )
+                Text("Save")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            DimeTextButton(onClick = onDismiss) {
                 Text("Cancel", color = colors.primaryText)
             }
         }
     )
+
+    if (confirmDelete && onDelete != null) {
+        var removeLinked by remember { mutableStateOf(!initial.isSettled) }
+        com.dime.tracker.ui.dime.DeleteDialog(
+            title = "Delete Debt?",
+            message = "This can't be undone.",
+            onDismiss = { confirmDelete = false },
+            onDelete = { onDelete(removeLinked) },
+            extra = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(colors.primaryText.copy(alpha = 0.06f))
+                        .clickable { removeLinked = !removeLinked }
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Text(
+                        "Also undo linked Log entries & account changes",
+                        style = appFont(15, FontWeight.Medium),
+                        color = colors.primaryText,
+                        modifier = Modifier.weight(1f).padding(end = 12.dp)
+                    )
+                    DimeSwitch(
+                        checked = removeLinked,
+                        onCheckedChange = { removeLinked = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = colors.switchGreen
+                        )
+                    )
+                }
+            }
+        )
+    }
 
     if (showDueDatePicker) {
         val baseEpoch = dueEpochDay ?: LocalDate.now().plusDays(7).toEpochDay()
@@ -1381,10 +1243,10 @@ private fun DebtEditorDialog(
             .toEpochMilli()
         val pickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
 
-        DatePickerDialog(
+        DimeDatePickerDialog(
             onDismissRequest = { showDueDatePicker = false },
             confirmButton = {
-                TextButton(
+                DimeTextButton(
                     onClick = {
                         pickerState.selectedDateMillis?.let { millis ->
                             val picked = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
@@ -1397,12 +1259,12 @@ private fun DebtEditorDialog(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDueDatePicker = false }) {
+                DimeTextButton(onClick = { showDueDatePicker = false }) {
                     Text("Cancel")
                 }
             }
         ) {
-            DatePicker(state = pickerState)
+            DimeDatePicker(state = pickerState)
         }
     }
 }
@@ -1412,30 +1274,26 @@ private fun RecordDebtPaymentDialog(
     debt: Debt,
     prefillFull: Boolean,
     currency: CurrencyOption,
-    showCents: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (Double, Boolean) -> Unit
+    onConfirm: (Double, Boolean, Long?) -> Unit
 ) {
+    val debtAccounts = LocalPlanAccounts.current
+    var accountId by remember { mutableStateOf(debtAccounts.firstOrNull()?.id) }
     val colors = BaryaTheme.colors
     val remaining = debt.remainingAmount
 
-    fun formatInput(value: Double): String {
-        return if (value % 1.0 == 0.0) value.toLong().toString()
-        else "%.2f".format(Locale.US, value)
-    }
-
     var amountText by remember(debt, prefillFull) {
-        mutableStateOf(if (prefillFull) formatInput(remaining) else "")
+        mutableStateOf(if (prefillFull) DimeAnalytics.amountInputText(remaining) else "")
     }
     var alsoLogTransaction by remember { mutableStateOf(false) }
 
-    val parsed = amountText.toDoubleOrNull() ?: 0.0
+    val parsed = DimeAnalytics.parseAmountInput(amountText) ?: 0.0
     val valid = parsed > 0.0
 
-    AlertDialog(
+    DimeAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.primaryBackground,
-        shape = MaterialTheme.shapes.large,
+        shape = RoundedCornerShape(22.dp),
         title = {
             Text(
                 text = if (prefillFull) "Settle Debt" else "Record Payment",
@@ -1443,64 +1301,53 @@ private fun RecordDebtPaymentDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                val remFormatted = DimeAnalytics.formatCurrency(remaining, currency, showCents)
+            Column(verticalArrangement = com.dime.tracker.ui.dime.FormSpacing, modifier = Modifier.verticalScroll(rememberScrollState())) {
+                val remFormatted = DimeAnalytics.formatCurrency(remaining, currency)
                 Text(
                     text = "${debt.personName} · $remFormatted remaining",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.subtitleText
+                    style = appFont(15, FontWeight.Medium).copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center),
+                    color = colors.subtitleText,
+                    modifier = Modifier.fillMaxWidth()
                 )
 
+                com.dime.tracker.ui.dime.AmountField("Payment Amount", amountText, currency.symbol, { amountText = it })
+
                 Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
                 ) {
                     val half = kotlin.math.round(remaining * 50.0) / 100.0
                     if (half > 0.0) {
                         DimeChoicePill(
                             label = "50%",
                             isSelected = abs(parsed - half) < 0.01,
-                            onClick = { amountText = formatInput(half) }
+                            onClick = { amountText = DimeAnalytics.amountInputText(half) }
                         )
                     }
                     DimeChoicePill(
                         label = "Full ($remFormatted)",
                         isSelected = abs(parsed - remaining) < 0.01,
-                        onClick = { amountText = formatInput(remaining) }
+                        onClick = { amountText = DimeAnalytics.amountInputText(remaining) }
                     )
                 }
 
-                OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { next ->
-                        if (next.isEmpty() || next.matches(Regex("^\\d*\\.?\\d{0,2}$"))) {
-                            amountText = next
-                        }
-                    },
-                    label = { Text("Payment Amount (${currency.symbol})") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = colors.secondaryBackground,
+                if (debtAccounts.isNotEmpty()) DebtAccountPicker(if (debt.direction == DebtDirection.OWED_TO_ME) "Received Into" else "Paid From", debtAccounts, accountId) { accountId = it }
+                else Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.primaryText.copy(alpha = 0.06f),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(MaterialTheme.shapes.medium)
+                        .clip(RoundedCornerShape(16.dp))
                         .clickable { alsoLogTransaction = !alsoLogTransaction }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Also log in Transactions",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
+                                style = appFont(15, FontWeight.SemiBold),
                                 color = colors.primaryText
                             )
                             Text(
@@ -1509,11 +1356,11 @@ private fun RecordDebtPaymentDialog(
                                 } else {
                                     "Logs your debt repayment as Expense"
                                 },
-                                style = MaterialTheme.typography.labelMedium,
+                                style = appFont(15, FontWeight.Medium),
                                 color = colors.subtitleText
                             )
                         }
-                        Switch(
+                        DimeSwitch(
                             checked = alsoLogTransaction,
                             onCheckedChange = { alsoLogTransaction = it },
                             colors = SwitchDefaults.colors(
@@ -1526,25 +1373,15 @@ private fun RecordDebtPaymentDialog(
             }
         },
         confirmButton = {
-            Surface(
-                shape = CircleShape,
-                color = if (valid) colors.darkBackground else colors.secondaryBackground,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(enabled = valid) {
-                        onConfirm(parsed.coerceAtMost(remaining), alsoLogTransaction)
-                    }
+            DimeTextButton(
+                enabled = valid,
+                onClick = { onConfirm(parsed.coerceAtMost(remaining), alsoLogTransaction || accountId != null, accountId) }
             ) {
-                Text(
-                    text = if (parsed >= remaining - 0.005) "Mark Settled" else "Record",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (valid) colors.lightIcon else colors.subtitleText,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
-                )
+                Text(if (parsed >= remaining - 0.005) "Mark Settled" else "Record")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            DimeTextButton(onClick = onDismiss) {
                 Text("Cancel", color = colors.primaryText)
             }
         }
@@ -1563,14 +1400,11 @@ private fun BudgetCategoryTile(
     val meterColor = if (status.isOverBudget) BaryaTheme.colors.budgetRed else catColor
     val diffParts = DimeAnalytics.splitCurrency(
         amount = abs(status.remaining),
-        currency = settings.currency,
-        showCents = settings.showCents,
-        smartOmitZeroCents = true
+        currency = settings.currency
     )
     val limitStr = DimeAnalytics.formatCurrency(
         amount = status.limit,
-        currency = settings.currency,
-        showCents = false
+        currency = settings.currency
     )
 
     DimeInsightsCard(
@@ -1585,12 +1419,11 @@ private fun BudgetCategoryTile(
         ) {
             Text(
                 text = cat?.emoji ?: "📌",
-                style = MaterialTheme.typography.bodyLarge
+                style = appFont(17, FontWeight.Medium)
             )
             Text(
                 text = cat?.name ?: "Category",
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.SemiBold,
+                style = appFont(17, FontWeight.SemiBold),
                 color = BaryaTheme.colors.primaryText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1601,11 +1434,11 @@ private fun BudgetCategoryTile(
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         DimeDualAmountText(
             parts = diffParts,
-            style = MaterialTheme.typography.titleLarge,
+            style = appFont(28, FontWeight.SemiBold),
             digitColor = if (status.isOverBudget) BaryaTheme.colors.budgetRed else BaryaTheme.colors.primaryText
         )
 
@@ -1613,13 +1446,13 @@ private fun BudgetCategoryTile(
 
         Text(
             text = if (status.isOverBudget) "over $limitStr" else "left of $limitStr",
-            style = MaterialTheme.typography.bodyMedium,
+            style = appFont(15, FontWeight.Medium),
             color = BaryaTheme.colors.subtitleText,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         DimeBudgetMeter(
             progressRatio = status.progressRatio,
@@ -1628,15 +1461,6 @@ private fun BudgetCategoryTile(
             height = 14.dp
         )
 
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Text(
-            text = "${status.cycleRangeLabel} · ${status.daysRemainingInPeriod}d left",
-            style = MaterialTheme.typography.labelMedium,
-            color = BaryaTheme.colors.subtitleText,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
 
@@ -1651,13 +1475,13 @@ private fun BudgetOverBadge() {
     ) {
         Text(
             text = "!",
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Bold,
+            style = appFont(13, FontWeight.SemiBold),
             color = BaryaTheme.colors.budgetRed
         )
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BudgetEditorDialog(
     initial: Budget,
@@ -1665,6 +1489,7 @@ private fun BudgetEditorDialog(
     existingBudgets: List<Budget>,
     currencySymbol: String,
     startWeekOnMonday: Boolean,
+    onCreateCategory: (Category, (Long) -> Unit) -> Unit,
     onDismiss: () -> Unit,
     onSave: (Budget) -> Unit,
     onDelete: (() -> Unit)?
@@ -1673,7 +1498,11 @@ private fun BudgetEditorDialog(
     var selectedCategoryId by remember(initial) { mutableStateOf(initial.categoryId) }
     var period by remember(initial) { mutableStateOf(initial.period) }
     var cycleAnchor by remember(initial) { mutableStateOf(initial.cycleAnchor) }
+    var source by remember(initial) { mutableStateOf(initial.source) }
+    val planAccounts = LocalPlanAccounts.current
+    var sourceAccountId by remember(initial) { mutableStateOf(initial.sourceAccountId?.takeIf { id -> planAccounts.any { it.id == id } }) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var newCategory by remember { mutableStateOf(false) }
 
     val takenCategoryIds = remember(existingBudgets, initial.id) {
         existingBudgets
@@ -1699,7 +1528,7 @@ private fun BudgetEditorDialog(
         } else {
             defaultWeeklyStart
         }
-        mutableStateOf(initWeek)
+        androidx.compose.runtime.mutableIntStateOf(initWeek)
     }
 
     var monthlyDay by remember(initial) {
@@ -1710,30 +1539,51 @@ private fun BudgetEditorDialog(
         } else {
             1
         }
-        mutableStateOf(initMonth)
+        androidx.compose.runtime.mutableIntStateOf(initMonth)
     }
 
     var amountText by remember(initial) {
         mutableStateOf(
             if (initial.id == 0L) {
                 ""
-            } else if (initial.limitAmount % 1.0 == 0.0) {
-                initial.limitAmount.toLong().toString()
             } else {
-                initial.limitAmount.toString()
+                DimeAnalytics.amountInputText(initial.limitAmount)
             }
         )
     }
 
-    val activeCycleDay = if (period == BudgetPeriod.WEEKLY) weeklyDay else monthlyDay
     val today = remember { LocalDate.now() }
-    val previewCycle = remember(period, cycleAnchor, activeCycleDay, today, startWeekOnMonday) {
+    var customStart by remember(initial) {
+        mutableStateOf(
+            if (initial.period == BudgetPeriod.CUSTOM && initial.customStartEpochDay != null) {
+                LocalDate.ofEpochDay(initial.customStartEpochDay)
+            } else {
+                today
+            }
+        )
+    }
+    var customEnd by remember(initial) {
+        val days = if (initial.period == BudgetPeriod.CUSTOM) (initial.cycleDay ?: 30) else 30
+        mutableStateOf(customStart.plusDays(days.coerceAtLeast(1).toLong() - 1))
+    }
+    /** 0 = picking the custom start date, 1 = the end date, null = no picker open. */
+    var pickingCustomDate by remember { mutableStateOf<Int?>(null) }
+    val customLengthDays = (ChronoUnit.DAYS.between(customStart, customEnd) + 1).toInt().coerceAtLeast(1)
+
+    val activeCycleDay = when (period) {
+        BudgetPeriod.WEEKLY -> weeklyDay
+        BudgetPeriod.MONTHLY -> monthlyDay
+        BudgetPeriod.CUSTOM -> customLengthDays
+        BudgetPeriod.DAILY, BudgetPeriod.YEARLY -> null
+    }
+    val previewCycle = remember(period, cycleAnchor, activeCycleDay, today, startWeekOnMonday, customStart) {
         DimeAnalytics.budgetCycleRange(
             period = period,
             cycleAnchor = cycleAnchor,
             cycleDay = activeCycleDay,
             referenceDate = today,
-            startWeekOnMonday = startWeekOnMonday
+            startWeekOnMonday = startWeekOnMonday,
+            customStartEpochDay = customStart.toEpochDay()
         )
     }
     val previewRangeLabel = remember(previewCycle) {
@@ -1759,13 +1609,44 @@ private fun BudgetEditorDialog(
         }
     }
 
-    val parsedAmount = amountText.replace(',', '.').toDoubleOrNull() ?: 0.0
+    val parsedAmount = DimeAnalytics.parseAmountInput(amountText) ?: 0.0
     val canSave = parsedAmount > 0.0 && !categoryConflict
 
-    AlertDialog(
+    pickingCustomDate?.let { which ->
+        val current = if (which == 0) customStart else customEnd
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = current.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        )
+        DimeDatePickerDialog(
+            onDismissRequest = { pickingCustomDate = null },
+            confirmButton = {
+                DimeTextButton(onClick = {
+                    pickerState.selectedDateMillis?.let { millis ->
+                        val picked = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
+                        if (which == 0) {
+                            // Keep the same length when moving the start date.
+                            val length = ChronoUnit.DAYS.between(customStart, customEnd)
+                            customStart = picked
+                            customEnd = picked.plusDays(length)
+                        } else {
+                            customEnd = if (picked.isBefore(customStart)) customStart else picked
+                        }
+                    }
+                    pickingCustomDate = null
+                }) { Text("Select") }
+            },
+            dismissButton = {
+                DimeTextButton(onClick = { pickingCustomDate = null }) { Text("Cancel") }
+            }
+        ) {
+            DimeDatePicker(state = pickerState, startWeekOnMonday = startWeekOnMonday)
+        }
+    }
+
+    DimeAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.primaryBackground,
-        shape = MaterialTheme.shapes.large,
+        shape = RoundedCornerShape(22.dp),
         title = {
             Text(
                 text = if (initial.id == 0L) "New Budget" else "Edit Budget",
@@ -1775,345 +1656,173 @@ private fun BudgetEditorDialog(
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = com.dime.tracker.ui.dime.FormSpacing
             ) {
-                Text(
-                    text = "Category",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.subtitleText
-                )
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    DimeChoicePill(
-                        label = "Overall",
-                        isSelected = selectedCategoryId == null,
-                        onClick = {
-                            if (hasOverallBudget) {
-                                takenCategoryHint = true
-                            } else {
-                                takenCategoryHint = false
-                                selectedCategoryId = null
-                            }
-                        }
-                    )
-                    expenseCategories.filter { it.type == TransactionType.EXPENSE }.forEach { cat ->
-                        DimeChoicePill(
-                            label = "${cat.emoji} ${cat.name}",
-                            isSelected = selectedCategoryId == cat.id,
-                            onClick = {
-                                if (cat.id in takenCategoryIds) {
-                                    takenCategoryHint = true
-                                } else {
-                                    takenCategoryHint = false
-                                    selectedCategoryId = cat.id
-                                }
-                            }
-                        )
-                    }
-                }
-                if (categoryConflict || takenCategoryHint) {
-                    Text(
-                        text = "A budget already exists for that selection. Edit it instead.",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.alertRed
-                    )
-                }
-
-                OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { next ->
-                        if (next.isEmpty() || next.matches(Regex("^\\d*[.,]?\\d{0,2}$"))) {
-                            amountText = next
-                        }
-                    },
-                    label = { Text("Budget Limit ($currencySymbol)") },
-                    placeholder = { Text("0") },
-                    singleLine = true,
-                    isError = amountText.isNotEmpty() && parsedAmount <= 0.0,
-                    supportingText = {
-                        if (amountText.isEmpty()) {
-                            Text("Enter your spending limit")
-                        } else if (parsedAmount <= 0.0) {
-                            Text("Enter an amount greater than 0", color = colors.alertRed)
-                        }
-                    },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth()
+                com.dime.tracker.ui.dime.AmountField(
+                    "Budget Limit", amountText, currencySymbol, { amountText = it },
+                    error = "Enter an amount greater than 0".takeIf { amountText.isNotEmpty() && parsedAmount <= 0.0 },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = androidx.compose.ui.text.input.ImeAction.Done)
                 )
 
-                Text(
-                    text = "Time Frame",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.subtitleText
+                val pickedCategory = expenseCategories.firstOrNull { it.id == selectedCategoryId }
+                com.dime.tracker.ui.dime.FormCard {
+                    com.dime.tracker.ui.dime.DropdownRow("Category", pickedCategory?.let { "${it.emoji} ${it.name}" } ?: "Overall") { close ->
+                        com.dime.tracker.ui.dime.GlassPopoverRow("Overall", selected = selectedCategoryId == null, onClick = {
+                            close()
+                            takenCategoryHint = hasOverallBudget
+                            if (!hasOverallBudget) selectedCategoryId = null
+                        })
+                        expenseCategories.filter { it.type == TransactionType.EXPENSE }.forEach { cat ->
+                            com.dime.tracker.ui.dime.GlassPopoverRow("${cat.emoji} ${cat.name}", selected = selectedCategoryId == cat.id, onClick = {
+                                close()
+                                takenCategoryHint = cat.id in takenCategoryIds
+                                if (!takenCategoryHint) selectedCategoryId = cat.id
+                            })
+                        }
+                        com.dime.tracker.ui.dime.GlassPopoverRow(
+                            "New Category",
+                            onClick = { close(); newCategory = true },
+                            icon = { com.dime.tracker.ui.dime.PopoverIcon(R.drawable.ic_sf_plus) }
+                        )
+                    }
+                    if (planAccounts.isNotEmpty()) {
+                        com.dime.tracker.ui.dime.FormDivider()
+                        com.dime.tracker.ui.dime.AccountDropdown(
+                            "Account", planAccounts, sourceAccountId, none = "All Accounts"
+                        ) { sourceAccountId = it }
+                    }
+                }
+                if (categoryConflict || takenCategoryHint) com.dime.tracker.ui.dime.FormNote("A budget already exists for that selection. Edit it instead.", error = true)
+
+                val cycles = period == BudgetPeriod.WEEKLY || period == BudgetPeriod.MONTHLY
+                com.dime.tracker.ui.dime.FormCard {
+                    com.dime.tracker.ui.dime.DropdownRow("Time Frame", period.label) { close ->
+                        BudgetPeriod.entries.forEach { p ->
+                            com.dime.tracker.ui.dime.GlassPopoverRow(p.label, selected = p == period, onClick = { close(); period = p })
+                        }
+                    }
+                    if (cycles) {
+                        com.dime.tracker.ui.dime.FormDivider()
+                        com.dime.tracker.ui.dime.DropdownRow("Cycle", cycleAnchor.label) { close ->
+                            BudgetCycleAnchor.entries.forEach { a ->
+                                com.dime.tracker.ui.dime.GlassPopoverRow(a.label, selected = a == cycleAnchor, onClick = { close(); cycleAnchor = a })
+                            }
+                        }
+                        com.dime.tracker.ui.dime.FormDivider()
+                    }
+                    if (period == BudgetPeriod.WEEKLY) {
+                        fun name(day: DayOfWeek) = day.getDisplayName(JavaTextStyle.FULL, Locale.US)
+                        com.dime.tracker.ui.dime.DropdownRow("Day", name(DayOfWeek.of(weeklyDay.coerceIn(1, 7)))) { close ->
+                            orderedWeekdays.forEach { d ->
+                                com.dime.tracker.ui.dime.GlassPopoverRow(name(d), selected = d.value == weeklyDay, onClick = { close(); weeklyDay = d.value })
+                            }
+                        }
+                    } else if (period == BudgetPeriod.MONTHLY) {
+                        com.dime.tracker.ui.dime.DropdownRow("Day", "The ${DimeAnalytics.formatOrdinalDay(monthlyDay)}") { close ->
+                            com.dime.tracker.ui.dime.MonthDayGrid(monthlyDay) { close(); monthlyDay = it }
+                        }
+                    } else if (period == BudgetPeriod.CUSTOM) {
+                        com.dime.tracker.ui.dime.FormDivider()
+                        com.dime.tracker.ui.dime.DateRow("Start", customStart, onClick = { pickingCustomDate = 0 })
+                        com.dime.tracker.ui.dime.FormDivider()
+                        com.dime.tracker.ui.dime.DateRow("End", customEnd, onClick = { pickingCustomDate = 1 })
+                    }
+                }
+                com.dime.tracker.ui.dime.FormNote(
+                    buildString {
+                        append("Now: $previewRangeLabel · $previewDaysLeft ${if (previewDaysLeft == 1) "day" else "days"} left.")
+                        if (period == BudgetPeriod.CUSTOM) append(" Then a new $customLengthDays-day cycle starts.")
+                        if (period == BudgetPeriod.MONTHLY && monthlyDay >= 29) append(" Shorter months use their last day.")
+                        if (cycles && cycleAnchor != initial.cycleAnchor) append(" Changing the cycle changes which dates count.")
+                    }
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BudgetPeriod.entries.forEach { p ->
-                        DimeChoicePill(
-                            label = p.label,
-                            isSelected = period == p,
-                            onClick = { period = p }
-                        )
-                    }
-                }
-
-                // Custom Start / End Day Controls
-                Surface(
-                    shape = CircleShape,
-                    color = colors.secondaryBackground,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(modifier = Modifier.padding(4.dp)) {
-                        BudgetCycleAnchor.entries.forEach { candidate ->
-                            val selected = cycleAnchor == candidate
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(CircleShape)
-                                    .background(if (selected) colors.primaryBackground else Color.Transparent)
-                                    .clickable { cycleAnchor = candidate }
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = candidate.label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) colors.primaryText else colors.subtitleText
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (cycleAnchor != initial.cycleAnchor) {
-                    Text(
-                        text = "Switching between Starts on and Ends on changes which dates count toward this budget.",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.subtitleText
-                    )
-                }
-
-                if (period == BudgetPeriod.WEEKLY) {
-                    val chosenDow = DayOfWeek.of(weeklyDay.coerceIn(1, 7))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Day of Week",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.subtitleText
-                        )
-                        Text(
-                            text = "${cycleAnchor.label} ${chosenDow.getDisplayName(JavaTextStyle.FULL, Locale.US)}",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.primaryText
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        orderedWeekdays.forEach { dow ->
-                            val isSelected = weeklyDay == dow.value
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .aspectRatio(1f)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (isSelected) colors.darkBackground
-                                        else colors.secondaryBackground
-                                    )
-                                    .clickable { weeklyDay = dow.value },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = dow.getDisplayName(JavaTextStyle.SHORT, Locale.US).take(3),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected) colors.lightIcon else colors.primaryText
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Day of Month",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.subtitleText
-                        )
-                        Text(
-                            text = "${cycleAnchor.label} the ${DimeAnalytics.formatOrdinalDay(monthlyDay)}",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.primaryText
-                        )
-                    }
-
-                    // 1:1 Dime 7-column numeric day grid extended to 1..31
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = colors.secondaryBackground,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            for (rowIdx in 0 until 5) {
-                                Row(modifier = Modifier.fillMaxWidth()) {
-                                    for (colIdx in 1..7) {
-                                        val dayNum = rowIdx * 7 + colIdx
-                                        if (dayNum <= 31) {
-                                            val isSelected = monthlyDay == dayNum
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(44.dp),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(40.dp)
-                                                        .clip(CircleShape)
-                                                        .background(
-                                                            if (isSelected) colors.darkBackground
-                                                            else Color.Transparent
-                                                        )
-                                                        .clickable { monthlyDay = dayNum },
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(
-                                                        text = dayNum.toString(),
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                                        color = if (isSelected) colors.lightIcon else colors.primaryText
-                                                    )
-                                                }
-                                            }
-                                        } else {
-                                            Spacer(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(44.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (monthlyDay >= 29) {
-                        Text(
-                            text = "In shorter months, automatically adjusts to the last day of the month.",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.subtitleText
-                        )
-                    }
-                }
-
-                // Live Active Cycle Preview Banner
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = colors.secondaryBackground,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_calendar),
-                            contentDescription = null,
-                            tint = colors.primaryText,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "Active cycle: $previewRangeLabel ($previewDaysLeft days left)",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.primaryText
-                        )
-                    }
-                }
 
                 if (onDelete != null) {
-                    if (!confirmDelete) {
-                        TextButton(
-                            onClick = { confirmDelete = true },
-                            modifier = Modifier.align(Alignment.Start)
-                        ) {
-                            Text("Delete Budget", color = colors.alertRed)
-                        }
-                    } else {
-                        Surface(
-                            shape = MaterialTheme.shapes.small,
-                            color = colors.secondaryBackground,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(
-                                    text = "Delete this budget? This can't be undone.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.primaryText
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(onClick = { confirmDelete = false }) {
-                                        Text("Keep", color = colors.subtitleText)
-                                    }
-                                    TextButton(onClick = onDelete) {
-                                        Text("Delete", color = colors.alertRed)
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    DimeTextButton(onClick = { confirmDelete = true }) { Text("Delete Budget", color = colors.alertRed) }
                 }
             }
         },
         confirmButton = {
-            Surface(
-                shape = CircleShape,
-                color = if (canSave) colors.darkBackground else colors.secondaryBackground,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(enabled = canSave) {
-                        onSave(
-                            initial.copy(
-                                categoryId = selectedCategoryId,
-                                limitAmount = parsedAmount,
-                                period = period,
-                                cycleAnchor = cycleAnchor,
-                                cycleDay = activeCycleDay
-                            )
+            DimeTextButton(
+                enabled = canSave,
+                onClick = {
+                    onSave(
+                        initial.copy(
+                            source = planAccounts.firstOrNull { it.id == sourceAccountId }?.type?.source ?: source,
+                            sourceAccountId = sourceAccountId,
+                            categoryId = selectedCategoryId,
+                            limitAmount = parsedAmount,
+                            period = period,
+                            cycleAnchor = cycleAnchor,
+                            cycleDay = activeCycleDay,
+                            customStartEpochDay = if (period == BudgetPeriod.CUSTOM) {
+                                customStart.toEpochDay()
+                            } else null
                         )
-                    }
+                    )
+                }
             ) {
-                Text(
-                    text = "Save",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (canSave) colors.lightIcon else colors.subtitleText,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
-                )
+                Text("Save")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            DimeTextButton(onClick = onDismiss) {
                 Text("Cancel", color = colors.primaryText)
             }
         }
     )
+
+    if (confirmDelete && onDelete != null) {
+        com.dime.tracker.ui.dime.DeleteDialog("Delete Budget?", "This can't be undone.", onDismiss = { confirmDelete = false }, onDelete = onDelete)
+    }
+
+    if (newCategory) NewCategoryDialog(
+        initialType = TransactionType.EXPENSE,
+        onDismiss = { newCategory = false },
+        onSave = { created ->
+            newCategory = false
+            onCreateCategory(created) { id ->
+                // Budgets are for spending, so an income category made here isn't picked.
+                if (created.type == TransactionType.EXPENSE) {
+                    takenCategoryHint = false
+                    selectedCategoryId = id
+                }
+            }
+        }
+    )
+}
+
+/** The user's accounts, for showing and picking where a budget's money comes from. */
+internal val LocalPlanAccounts = androidx.compose.runtime.staticCompositionLocalOf<List<com.dime.tracker.data.Account>> { emptyList() }
+
+/**
+ * A debt or goal card's action ("Settle", "Add Money"): a small pill that still takes a full 48dp touch target,
+ * kept clear of its neighbours.
+ */
+@Composable
+internal fun CardChip(label: String, background: Color, content: Color, onClick: () -> Unit) {
+    Surface(
+        shape = CircleShape,
+        color = background,
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+    ) {
+        Text(
+            text = label,
+            style = appFont(15, FontWeight.SemiBold),
+            color = content,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+        )
+    }
+}
+
+/**
+ * Which account a debt's money leaves or lands in; picking one logs it there. "Don't Log" records only the
+ * debt, for money that moved before the accounts' balances were set (logging it would count it twice).
+ */
+@Composable
+private fun DebtAccountPicker(label: String, accounts: List<com.dime.tracker.data.Account>, selected: Long?, onSelect: (Long?) -> Unit) {
+    com.dime.tracker.ui.dime.AccountDropdown(label, accounts, selected, none = "Don't Log", onSelect = onSelect)
 }

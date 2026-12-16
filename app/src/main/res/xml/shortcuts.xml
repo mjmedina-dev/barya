@@ -10,8 +10,8 @@
         <intent
             android:action="android.intent.action.VIEW"
             android:targetClass="com.dime.tracker.MainActivity"
-            android:targetPackage="com.dime.tracker">
-            <extra android:name="com.dime.tracker.EXTRA_SHORTCUT_ACTION" android:value="ADD_EXPENSE" />
+            android:targetPackage="com.barya.tracker">
+            <extra android:name="com.barya.tracker.EXTRA_SHORTCUT_ACTION" android:value="ADD_EXPENSE" />
         </intent>
     </shortcut>
     <shortcut
@@ -23,8 +23,8 @@
         <intent
             android:action="android.intent.action.VIEW"
             android:targetClass="com.dime.tracker.MainActivity"
-            android:targetPackage="com.dime.tracker">
-            <extra android:name="com.dime.tracker.EXTRA_SHORTCUT_ACTION" android:value="ADD_INCOME" />
+            android:targetPackage="com.barya.tracker">
+            <extra android:name="com.barya.tracker.EXTRA_SHORTCUT_ACTION" android:value="ADD_INCOME" />
         </intent>
     </shortcut>
     <shortcut
@@ -36,8 +36,8 @@
         <intent
             android:action="android.intent.action.VIEW"
             android:targetClass="com.dime.tracker.MainActivity"
-            android:targetPackage="com.dime.tracker">
-            <extra android:name="com.dime.tracker.EXTRA_SHORTCUT_ACTION" android:value="OPEN_INSIGHTS" />
+            android:targetPackage="com.barya.tracker">
+            <extra android:name="com.barya.tracker.EXTRA_SHORTCUT_ACTION" android:value="OPEN_INSIGHTS" />
         </intent>
     </shortcut>
 </shortcuts>

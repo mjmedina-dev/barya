@@ -58,7 +58,6 @@ data class BaryaColors(
     // Exact Dime Settings icon square colors (100..130 in Assets.xcassets)
     val badgeBlue: Color = Color(0xFF279AF4),      // 100 / 115
     val badgeOrange: Color = Color(0xFFFE724E),    // 101
-    val badgeGold: Color = Color(0xFFF4D35E),      // 102
     val badgeMint: Color = Color(0xFF6FD298),      // 103
     val badgeSalmon: Color = Color(0xFFFE6663),    // 104
     val badgePeriwinkle: Color = Color(0xFF8E94F2),// 105
@@ -67,13 +66,15 @@ data class BaryaColors(
     val badgeOcean: Color = Color(0xFF158AB1),     // 108
     val badgeApricot: Color = Color(0xFFF39B6D),   // 109
     val badgeIndigo: Color = Color(0xFF6A7CF9),    // 110
-    val badgeAmber: Color = Color(0xFFFDBC3B),     // 111
-    val badgePlum: Color = Color(0xFFB1638B),      // 113
     val badgePink: Color = Color(0xFFFF78A3),      // 114
-    val badgeRoyal: Color = Color(0xFF556BF5),     // 121
     val badgeCoral: Color = Color(0xFFFF6B6B),     // 123
     val badgeMagenta: Color = Color(0xFFDE639A)    // 130
-)
+) {
+    /** Dime's `Settings` colour: the rounded sections behind Settings rows (#FBFBFB / #1C1C1E). */
+    val settings: Color get() = budgetBackground
+    /** Dime's `Alert` colour. */
+    val alert: Color get() = Color(0xFFFDECED)
+}
 
 private val DimeLightColors = BaryaColors(
     isDark = false,
@@ -107,16 +108,43 @@ private val DimeDarkColors = BaryaColors(
     outline = Color(0xFF38383A),
     primaryText = Color(0xFFFFFFFF),
     subtitleText = Color(0xFF8E8E93),
-    evenLighterText = Color(0xFF636366),
+    evenLighterText = Color(0xFF8E8E93),
     darkBackground = Color(0xFFFFFFFF),
     lightIcon = Color(0xFF1C1C1E),
     darkIcon = Color(0xFFFBFBFB),
-    greyIcon = Color(0xFF545458),
+    greyIcon = Color(0x8CDADADA),
     incomeGreen = Color(0xFF0FFFA9),
     alertRed = Color(0xFFFE473A),
     budgetRed = Color(0xFFF17879),
     yellow = Color(0xFFFDCC41),
     switchGreen = Color(0xFF30D158)
+)
+
+/** Pink theme built from Blush #FFC4C4, Cream #FCF5EE and Raspberry #D4497D. */
+private val PinkBlush = Color(0xFFFFC4C4)
+private val PinkCream = Color(0xFFFCF5EE)
+private val PinkRaspberry = Color(0xFFD4497D)
+
+private val DimePinkColors = BaryaColors(
+    isDark = false,
+    primaryBackground = PinkCream,
+    secondaryBackground = Color(0xFFFFE3DF),
+    tertiaryBackground = PinkBlush,
+    budgetBackground = Color(0xFFFFFAF6),
+    settingsBackground = Color(0xFFFFECE6),
+    outline = Color(0xFFF7D3D0),
+    primaryText = Color(0xFF3A1424),
+    subtitleText = Color(0xFF9A5A72),
+    evenLighterText = Color(0xFFD7A9B9),
+    darkBackground = PinkRaspberry,
+    lightIcon = Color(0xFFFFFFFF),
+    darkIcon = Color(0xFF5A2338),
+    greyIcon = Color(0xFFF2C9D3),
+    incomeGreen = Color(0xFF00A86F),
+    alertRed = Color(0xFFE5383B),
+    budgetRed = Color(0xFFC7254E),
+    yellow = Color(0xFFFDCC41),
+    switchGreen = PinkRaspberry
 )
 
 @Immutable
@@ -167,6 +195,12 @@ private val BaryaShapes = Shapes(
     large = RoundedCornerShape(22.dp),
     extraLarge = RoundedCornerShape(28.dp)
 )
+
+private fun fontFamilyFor(fontChoice: AppFontChoice): FontFamily = when (fontChoice) {
+    AppFontChoice.ROUNDED -> AlloFontFamily
+    AppFontChoice.ATKINSON -> AtkinsonFontFamily
+    AppFontChoice.SYSTEM -> FontFamily.SansSerif
+}
 
 private fun buildBaryaTypography(fontChoice: AppFontChoice): Typography {
     val family = when (fontChoice) {
@@ -258,9 +292,14 @@ fun DimeTheme(
         ThemeMode.SYSTEM -> systemDark
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
+        ThemeMode.PINK -> false
     }
 
-    val baryaColors = if (isDark) DimeDarkColors else DimeLightColors
+    val baryaColors = when {
+        themeMode == ThemeMode.PINK -> DimePinkColors
+        isDark -> DimeDarkColors
+        else -> DimeLightColors
+    }
 
     val m3Scheme = if (isDark) {
         darkColorScheme(
@@ -322,18 +361,20 @@ fun DimeTheme(
         }
     }
 
+    val fontFamily = remember(appFont) { fontFamilyFor(appFont) }
     val typography = remember(appFont) { buildBaryaTypography(appFont) }
 
     CompositionLocalProvider(
         LocalBaryaColors provides baryaColors,
         LocalBaryaSpacing provides BaryaSpacing(),
-        LocalReducedMotion provides reduceMotion
+        LocalReducedMotion provides reduceMotion,
+        com.dime.tracker.ui.dime.LocalAppFontFamily provides fontFamily
     ) {
         MaterialTheme(
             colorScheme = m3Scheme,
             typography = typography,
             shapes = BaryaShapes,
-            content = content
+            content = { com.dime.tracker.ui.dime.GlassWindow(content) }
         )
     }
 }

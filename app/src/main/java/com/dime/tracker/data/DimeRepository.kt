@@ -6,7 +6,6 @@ import com.dime.tracker.model.Budget
 import com.dime.tracker.model.Category
 import com.dime.tracker.model.Debt
 import com.dime.tracker.model.DimeAnalytics
-import com.dime.tracker.model.DimeColorPalette
 import com.dime.tracker.model.RepeatCycle
 import com.dime.tracker.model.Transaction
 import com.dime.tracker.reminders.BaryaAlerts
@@ -24,14 +23,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
-data class CsvImportSummary(val imported: Int, val skipped: Int, val createdCategories: Int)
-
 interface BaryaRepository {
     val categories: StateFlow<List<Category>>
     val transactions: StateFlow<List<Transaction>>
     val budgets: StateFlow<List<Budget>>
     val debts: StateFlow<List<Debt>>
     val settings: StateFlow<AppSettings>
+    /** Accounts with their starting balances (the view model adds what has moved since). */
+    val accounts: StateFlow<List<Account>>
+    val goals: StateFlow<List<Goal>>
+    /** Every goal's history, newest first. */
+    val goalMoves: StateFlow<List<GoalMove>> get() = MutableStateFlow(emptyList())
+    /** Newest first. */
+    val transfers: StateFlow<List<Transfer>>
 
     fun refreshAll()
     fun saveTransaction(tx: Transaction)
@@ -46,11 +50,28 @@ interface BaryaRepository {
     fun clearAllData()
     fun updateSettings(transform: (AppSettings) -> AppSettings)
 
+    /** [Account.balance] is the balance as shown on [today]; it's stored as the starting balance that leads to it. */
+    fun saveAccount(account: Account, today: LocalDate)
+    fun deleteAccount(accountId: Long)
+    /** The first launch's accounts and overall budget (null: none), saved in one step. */
+    fun saveStartingSetup(accounts: List<Account>, budget: Budget?)
+    /** Moves money between two accounts as one transfer; [onMoved] gets it on the main thread, for Undo. */
+    fun moveMoney(fromAccountId: Long, toAccountId: Long, amount: Double, today: LocalDate, onMoved: (Transfer) -> Unit = {})
+    /** Deleting a transfer moves the money back. */
+    fun deleteTransfer(transferId: Long)
+    /** Brings back a deleted transfer under its id (Undo). */
+    fun restoreTransfer(transfer: Transfer)
+    /** Saves a goal; if [accountId] is set, any change in [Goal.savedAmount] moves from/to that account. */
+    fun saveGoal(goal: Goal, accountId: Long? = null)
+    /** Into a goal (positive [amount]) or out of it (negative), from or into [accountId] (null: no account). */
+    fun moveGoalMoney(goalId: Long, amount: Double, accountId: Long?)
+    /** Deletes a goal, putting what it holds back into [returnToAccountId] (null: nowhere). */
+    fun deleteGoal(goalId: Long, returnToAccountId: Long?)
+
     /** Re-inserts a transaction removed by [deleteTransaction] (Undo), keeping its id. */
     fun restoreTransaction(tx: Transaction) = saveTransaction(tx.copy(id = 0L))
     suspend fun buildBackupJson(): String = throw UnsupportedOperationException()
     suspend fun restoreBackupJson(json: String): Int = throw UnsupportedOperationException()
-    suspend fun importCsv(text: String): CsvImportSummary = throw UnsupportedOperationException()
 }
 
 /**
@@ -82,8 +103,29 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
     private val _settings = MutableStateFlow(SettingsStore.load(prefs))
     override val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
+    private val _accounts = MutableStateFlow<List<Account>>(emptyList())
+    override val accounts: StateFlow<List<Account>> = _accounts.asStateFlow()
+
+    private val _goals = MutableStateFlow<List<Goal>>(emptyList())
+    override val goals: StateFlow<List<Goal>> = _goals.asStateFlow()
+
+    private val _goalMoves = MutableStateFlow<List<GoalMove>>(emptyList())
+    override val goalMoves: StateFlow<List<GoalMove>> = _goalMoves.asStateFlow()
+
+    private val _transfers = MutableStateFlow<List<Transfer>>(emptyList())
+    override val transfers: StateFlow<List<Transfer>> = _transfers.asStateFlow()
+
+    /** The day the loaded lists last had that day's recurring entries added. Declared before [init] starts loading. */
+    @Volatile private var loadedDay: LocalDate? = null
+
     init {
         refreshAll()
+        // A PIN an old version saved as typed is hashed here, off the main thread.
+        ioScope.launch {
+            runCatching { SettingsStore.migrateLegacyPin(prefs) }.getOrNull()?.let { hashed ->
+                _settings.update { it.copy(passcode = hashed) }
+            }
+        }
     }
 
     override fun refreshAll() {
@@ -91,38 +133,67 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
     }
 
     private fun reloadFromDbSync() {
-        db.materializeDueRecurring(LocalDate.now())
+        val today = LocalDate.now()
+        val charged = db.materializeDueRecurring(today)
+        loadedDay = today
         _categories.value = db.getAllCategories()
         _transactions.value = db.getAllTransactions()
         _budgets.value = db.getAllBudgets()
         _debts.value = db.getAllDebts()
+        _accounts.value = db.getAllAccounts()
+        _goals.value = db.getAllGoals()
+        _goalMoves.value = db.getAllGoalMoves()
+        _transfers.value = db.getAllTransfers()
         refreshWidgets()
+        // A bill logged by itself can use up a budget too.
+        if (charged > 0) checkBudgets()
     }
 
+    private fun checkBudgets() {
+        runCatching {
+            BaryaAlerts.checkBudgetThresholds(
+                context = appContext,
+                settings = _settings.value,
+                budgets = _budgets.value,
+                transactions = _transactions.value,
+                categoriesById = _categories.value.associateBy { it.id },
+                debts = _debts.value
+            )
+        }
+    }
+
+    /**
+     * Redraws widgets from what is already loaded here, instead of reading the whole database again.
+     * After midnight the lists can miss the new day's recurring entries (the midnight alarm adds them
+     * to the database only), so until the next reload the widgets read the database themselves.
+     */
     private fun refreshWidgets() {
-        runCatching { BaryaWidgetUpdater.updateAllSync(appContext) }
+        runCatching {
+            val loaded = if (loadedDay == LocalDate.now()) {
+                BaryaWidgetUpdater.Loaded(
+                    transactions = _transactions.value,
+                    categories = _categories.value,
+                    settings = _settings.value
+                )
+            } else null
+            BaryaWidgetUpdater.updateAllSync(appContext, loaded = loaded)
+        }
     }
 
     override fun saveTransaction(tx: Transaction) {
         ioScope.launch {
-            // Turning a generated instance into a repeating one makes it a new series root.
-            val normalized = if (tx.repeatCycle != RepeatCycle.NONE && tx.templateId != null) {
-                tx.copy(templateId = null, lastGeneratedEpochDay = null)
-            } else tx
-            if (normalized.id == 0L) db.insertTransaction(normalized) else db.updateTransaction(normalized)
+            val root = tx.templateId?.let { id -> _transactions.value.firstOrNull { it.id == id } }
+            val (normalized, changedRoot) = DimeAnalytics.repeatEdit(tx, root, LocalDate.now())
+            if (changedRoot != null) db.updateTransaction(changedRoot)
+            if (normalized.id == 0L) {
+                // First in its day, even when an entry there carries a later time (a backup, a changed clock).
+                val latest = _transactions.value.filter { it.dateEpochDay == normalized.dateEpochDay }.maxOfOrNull { it.createdAtMillis } ?: 0L
+                db.insertTransaction(normalized.copy(createdAtMillis = maxOf(normalized.createdAtMillis, latest + 1)))
+            } else db.updateTransaction(normalized)
             // A new or back-dated series may already have due instances.
             if (normalized.repeatCycle != RepeatCycle.NONE) db.materializeDueRecurring(LocalDate.now())
             _transactions.value = db.getAllTransactions()
-            runCatching {
-                BaryaAlerts.checkBudgetThresholds(
-                    context = appContext,
-                    settings = _settings.value,
-                    budgets = _budgets.value,
-                    transactions = _transactions.value,
-                    categoriesById = _categories.value.associateBy { it.id },
-                    debts = _debts.value
-                )
-            }
+            checkBudgets()
             refreshWidgets()
         }
     }
@@ -137,21 +208,9 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
 
     override fun restoreTransaction(tx: Transaction) {
         ioScope.launch {
-            db.inTransaction {
-                insert("transactions", null, android.content.ContentValues().apply {
-                    put("id", tx.id)
-                    put("amount", tx.amount)
-                    put("note", tx.note)
-                    put("category_id", tx.categoryId)
-                    put("type", tx.type.name)
-                    put("date_epoch_day", tx.dateEpochDay)
-                    put("created_at_millis", tx.createdAtMillis)
-                    put("repeat_cycle", tx.repeatCycle.name)
-                    if (tx.templateId != null) put("template_id", tx.templateId) else putNull("template_id")
-                    if (tx.lastGeneratedEpochDay != null) put("last_generated_epoch_day", tx.lastGeneratedEpochDay)
-                    else putNull("last_generated_epoch_day")
-                })
-            }
+            // Same columns as any save, so Undo also puts the money back in its account.
+            db.restoreTransaction(tx)
+            if (tx.repeatCycle != RepeatCycle.NONE) db.materializeDueRecurring(LocalDate.now())
             _transactions.value = db.getAllTransactions()
             refreshWidgets()
         }
@@ -217,6 +276,8 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
         ioScope.launch {
             if (debt.id == 0L) db.insertDebt(debt) else db.updateDebt(debt)
             _debts.value = db.getAllDebts()
+            // Money lent out counts against the overall budget.
+            checkBudgets()
             refreshWidgets()
         }
     }
@@ -232,6 +293,8 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
     override fun clearAllData() {
         ioScope.launch {
             db.clearAllUserData()
+            // The copy of accounts and goals that earlier versions kept outside the database goes too.
+            LegacyAccountsAndGoals.clear(appContext)
             BaryaAlerts.clearAlertState(appContext)
             _settings.update { it.copy(widgetBudgetId = null) }
             SettingsStore.save(prefs, _settings.value)
@@ -244,7 +307,7 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
         val updated = _settings.updateAndGetPrev { old -> prev = old; transform(old) }
         val before = prev ?: return
         ioScope.launch {
-            SettingsStore.save(prefs, updated)
+            SettingsStore.save(prefs, _settings.value)
             if (before.reminderEnabled != updated.reminderEnabled ||
                 before.reminderRandomTime != updated.reminderRandomTime ||
                 before.reminderHour != updated.reminderHour ||
@@ -252,17 +315,17 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
             ) {
                 runCatching { BaryaReminderScheduler.syncSchedule(appContext, updated) }
             }
-            if (before.billReminders != updated.billReminders || before.debtReminders != updated.debtReminders) {
+            if (before.billReminders != updated.billReminders || before.debtReminders != updated.debtReminders ||
+                before.budgetAlerts != updated.budgetAlerts || before.backupReminder != updated.backupReminder
+            ) {
                 runCatching { BaryaReminderScheduler.syncDailyDigest(appContext, updated) }
             }
             val affectsWidgets = before.currencyCode != updated.currencyCode ||
                 before.themeMode != updated.themeMode ||
                 before.startWeekOnMonday != updated.startWeekOnMonday ||
                 before.hideWidgetAmounts != updated.hideWidgetAmounts ||
-                before.widgetBudgetId != updated.widgetBudgetId ||
-                before.widgetStyle != updated.widgetStyle ||
-                before.showCents != updated.showCents ||
-                before.incomeTracking != updated.incomeTracking
+                before.appFont != updated.appFont ||
+                before.widgetStyle != updated.widgetStyle
             if (affectsWidgets) refreshWidgets()
         }
     }
@@ -277,6 +340,90 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
         }
     }
 
+    // ------------------------------------------------- accounts, transfers, goals
+
+    override fun saveAccount(account: Account, today: LocalDate) {
+        ioScope.launch {
+            // Worked out here, on the write lane, so it counts every entry and transfer saved before it.
+            val flow = if (account.id == 0L) 0.0
+            else DimeAnalytics.accountNetFlows(_transactions.value, today, _transfers.value)[account.id] ?: 0.0
+            db.upsertAccount(account.copy(balance = DimeAnalytics.startingBalance(account.balance, flow)))
+            _accounts.value = db.getAllAccounts()
+        }
+    }
+
+    override fun deleteAccount(accountId: Long) {
+        ioScope.launch {
+            db.deleteAccount(accountId)
+            _accounts.value = db.getAllAccounts()
+        }
+    }
+
+    override fun saveStartingSetup(accounts: List<Account>, budget: Budget?) {
+        ioScope.launch {
+            db.saveStartingSetup(accounts, budget)
+            _accounts.value = db.getAllAccounts()
+            _budgets.value = db.getAllBudgets()
+            refreshWidgets()
+        }
+    }
+
+    override fun moveMoney(fromAccountId: Long, toAccountId: Long, amount: Double, today: LocalDate, onMoved: (Transfer) -> Unit) {
+        ioScope.launch {
+            val transfer = Transfer(
+                fromAccountId = fromAccountId,
+                toAccountId = toAccountId,
+                amount = DimeAnalytics.roundToCents(amount),
+                dateEpochDay = today.toEpochDay()
+            )
+            val id = db.insertTransfer(transfer)
+            _transfers.value = db.getAllTransfers()
+            withContext(Dispatchers.Main.immediate) { onMoved(transfer.copy(id = id)) }
+        }
+    }
+
+    override fun deleteTransfer(transferId: Long) {
+        ioScope.launch {
+            db.deleteTransfer(transferId)
+            _transfers.value = db.getAllTransfers()
+        }
+    }
+
+    override fun restoreTransfer(transfer: Transfer) {
+        ioScope.launch {
+            // Already back (Undo tapped twice) is fine.
+            runCatching { db.insertTransfer(transfer) }
+            _transfers.value = db.getAllTransfers()
+        }
+    }
+
+    override fun saveGoal(goal: Goal, accountId: Long?) {
+        ioScope.launch {
+            db.upsertGoal(goal, accountId)
+            _goals.value = db.getAllGoals()
+            _goalMoves.value = db.getAllGoalMoves()
+            if (accountId != null) _accounts.value = db.getAllAccounts()
+        }
+    }
+
+    override fun moveGoalMoney(goalId: Long, amount: Double, accountId: Long?) {
+        ioScope.launch {
+            db.moveGoalMoney(goalId, amount, accountId)
+            _goals.value = db.getAllGoals()
+            _goalMoves.value = db.getAllGoalMoves()
+            if (accountId != null) _accounts.value = db.getAllAccounts()
+        }
+    }
+
+    override fun deleteGoal(goalId: Long, returnToAccountId: Long?) {
+        ioScope.launch {
+            db.deleteGoal(goalId, returnToAccountId)
+            _goals.value = db.getAllGoals()
+            _goalMoves.value = db.getAllGoalMoves()
+            if (returnToAccountId != null) _accounts.value = db.getAllAccounts()
+        }
+    }
+
     // ------------------------------------------------------------ backup & import
 
     override suspend fun buildBackupJson(): String = withContext(ioDispatcher) {
@@ -286,22 +433,29 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
                 transactions = db.getAllTransactions(),
                 budgets = db.getAllBudgets(),
                 debts = db.getAllDebts(),
-                settings = _settings.value
+                settings = _settings.value,
+                accounts = db.getAllAccounts(),
+                goals = db.getAllGoals(),
+                transfers = db.getAllTransfers(),
+                goalMoves = db.getAllGoalMoves()
             )
         )
     }
 
     override suspend fun restoreBackupJson(json: String): Int = withContext(ioDispatcher) {
         val snapshot = BackupCodec.decode(json)
-        db.replaceAll(snapshot.categories, snapshot.transactions, snapshot.budgets, snapshot.debts)
+        db.replaceAll(
+            snapshot.categories, snapshot.transactions, snapshot.budgets, snapshot.debts,
+            snapshot.accounts, snapshot.goals, snapshot.transfers, snapshot.goalMoves
+        )
         _settings.update { current ->
             val restored = snapshot.settings
             if (restored != null) {
                 current.copy(
                     currencyCode = restored.currencyCode,
                     startWeekOnMonday = restored.startWeekOnMonday,
-                    showCents = restored.showCents,
                     incomeTracking = restored.incomeTracking,
+                    incomeAddsToBudget = restored.incomeAddsToBudget,
                     widgetBudgetId = null
                 )
             } else {
@@ -312,32 +466,5 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
         BaryaAlerts.clearAlertState(appContext)
         reloadFromDbSync()
         snapshot.transactions.size
-    }
-
-    override suspend fun importCsv(text: String): CsvImportSummary = withContext(ioDispatcher) {
-        val parsed = DimeAnalytics.parseCsvImport(text)
-        val existing = db.getAllCategories()
-        val byKey = existing.associateBy { it.name.lowercase() to it.type }.toMutableMap()
-        var created = 0
-        val txs = parsed.rows.map { row ->
-            val key = row.categoryName.lowercase() to row.type
-            val cat = byKey[key] ?: run {
-                val color = DimeColorPalette.categoryColors[(existing.size + created) % DimeColorPalette.categoryColors.size]
-                val newCat = Category(name = row.categoryName, emoji = "🏷️", colorHex = color, type = row.type)
-                val id = db.insertCategory(newCat)
-                created++
-                newCat.copy(id = id).also { byKey[key] = it }
-            }
-            Transaction(
-                amount = row.amount,
-                note = row.note,
-                categoryId = cat.id,
-                type = row.type,
-                dateEpochDay = row.date.toEpochDay()
-            )
-        }
-        db.insertTransactions(txs)
-        reloadFromDbSync()
-        CsvImportSummary(imported = txs.size, skipped = parsed.skippedLines, createdCategories = created)
     }
 }

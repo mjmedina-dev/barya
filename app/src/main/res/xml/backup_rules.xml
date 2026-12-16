@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 11 and below (adb / Google auto-backup). The settings file holds the PIN hash and
-     lock-out state, so it never leaves the device; the database and other prefs are backed up. -->
+<!-- Android 11 and below (adb / Google auto-backup). Money records, PIN hash and widget state stay
+     strictly on-device so the app's 100% offline / on-device privacy promise holds. -->
 <full-backup-content>
+    <exclude domain="database" path="dime_tracker.db" />
+    <exclude domain="database" path="dime_tracker.db-wal" />
+    <exclude domain="database" path="dime_tracker.db-shm" />
     <exclude domain="sharedpref" path="dime_settings.xml" />
+    <exclude domain="sharedpref" path="barya_widgets.xml" />
 </full-backup-content>

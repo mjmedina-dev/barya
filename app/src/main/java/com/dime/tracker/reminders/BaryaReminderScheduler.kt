@@ -22,13 +22,14 @@ import java.time.ZoneId
  * Owns every alarm the app sets:
  *  - [ACTION_FIRE_REMINDER]: the daily budget check-in (fixed or random time)
  *  - [ACTION_MIDNIGHT]: day rollover → generate recurring transactions, refresh widgets
- *  - [ACTION_DAILY_DIGEST]: 9:00 bill (recurring) and debt due-date reminders
+ *  - [ACTION_DAILY_DIGEST]: 9:00 bill (recurring) and debt due-date reminders, budget alerts for bills
+ *    logged overnight, and the monthly backup reminder
  */
 object BaryaReminderScheduler {
 
-    const val ACTION_FIRE_REMINDER = "com.dime.tracker.ACTION_FIRE_BUDGET_REMINDER"
-    const val ACTION_MIDNIGHT = "com.dime.tracker.ACTION_MIDNIGHT_ROLLOVER"
-    const val ACTION_DAILY_DIGEST = "com.dime.tracker.ACTION_DAILY_DIGEST"
+    const val ACTION_FIRE_REMINDER = "com.barya.tracker.ACTION_FIRE_BUDGET_REMINDER"
+    const val ACTION_MIDNIGHT = "com.barya.tracker.ACTION_MIDNIGHT_ROLLOVER"
+    const val ACTION_DAILY_DIGEST = "com.barya.tracker.ACTION_DAILY_DIGEST"
 
     const val CHANNEL_REMINDERS = "barya_budget_reminders"
     const val CHANNEL_ALERTS = "barya_budget_alerts"
@@ -113,7 +114,7 @@ object BaryaReminderScheduler {
         val appContext = context.applicationContext
         val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val pi = broadcast(appContext, ACTION_DAILY_DIGEST, REQ_DIGEST)
-        if (!settings.billReminders && !settings.debtReminders) {
+        if (!settings.billReminders && !settings.debtReminders && !settings.budgetAlerts && !settings.backupReminder) {
             alarmManager.cancel(pi)
             return
         }

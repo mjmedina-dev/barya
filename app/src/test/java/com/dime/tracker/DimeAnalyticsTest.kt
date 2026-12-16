@@ -1,6 +1,9 @@
 package com.dime.tracker
 
+import com.dime.tracker.data.Account
 import com.dime.tracker.data.BaryaRepository
+import com.dime.tracker.data.Goal
+import com.dime.tracker.data.Transfer
 import com.dime.tracker.model.AppSettings
 import com.dime.tracker.model.Budget
 import com.dime.tracker.model.BudgetCycleAnchor
@@ -16,7 +19,8 @@ import com.dime.tracker.model.RepeatCycle
 import com.dime.tracker.model.TimePeriod
 import com.dime.tracker.model.Transaction
 import com.dime.tracker.model.TransactionType
-import com.dime.tracker.widgets.BaryaWidgetUpdater
+import com.dime.tracker.widgets.WidgetSize
+import com.dime.tracker.widgets.widgetSizeFor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.junit.Assert.assertEquals
@@ -86,6 +90,69 @@ private class FakeBaryaRepository : BaryaRepository {
     override fun updateSettings(transform: (AppSettings) -> AppSettings) {
         _settings.value = transform(_settings.value)
     }
+
+    // Accounts keep their starting balance, as the database does.
+    override val accounts = MutableStateFlow<List<Account>>(emptyList())
+    override val goals = MutableStateFlow<List<Goal>>(emptyList())
+    override val transfers = MutableStateFlow<List<Transfer>>(emptyList())
+
+    override fun saveAccount(account: Account, today: LocalDate) {
+        val flow = if (account.id == 0L) 0.0
+        else DimeAnalytics.accountNetFlows(transactions.value, today, transfers.value)[account.id] ?: 0.0
+        val id = if (account.id == 0L) (accounts.value.maxOfOrNull { it.id } ?: 0L) + 1L else account.id
+        accounts.value = accounts.value.filterNot { it.id == id } +
+            account.copy(id = id, balance = DimeAnalytics.startingBalance(account.balance, flow))
+    }
+    override fun deleteAccount(accountId: Long) {
+        accounts.value = accounts.value.filterNot { it.id == accountId }
+    }
+    override fun saveStartingSetup(accounts: List<Account>, budget: Budget?) {
+        val ids = accounts.map { a ->
+            val id = (this.accounts.value.maxOfOrNull { it.id } ?: 0L) + 1L
+            this.accounts.value = this.accounts.value + a.copy(id = id)
+            id
+        }
+        if (budget != null) saveBudget(budget.copy(sourceAccountId = ids.singleOrNull()))
+    }
+    override fun moveMoney(fromAccountId: Long, toAccountId: Long, amount: Double, today: LocalDate, onMoved: (Transfer) -> Unit) {
+        val transfer = Transfer(
+            id = (transfers.value.maxOfOrNull { it.id } ?: 0L) + 1L,
+            fromAccountId = fromAccountId, toAccountId = toAccountId,
+            amount = DimeAnalytics.roundToCents(amount), dateEpochDay = today.toEpochDay()
+        )
+        transfers.value = listOf(transfer) + transfers.value
+        onMoved(transfer)
+    }
+    override fun deleteTransfer(transferId: Long) {
+        transfers.value = transfers.value.filterNot { it.id == transferId }
+    }
+    override fun restoreTransfer(transfer: Transfer) {
+        transfers.value = (transfers.value.filterNot { it.id == transfer.id } + transfer).sortedByDescending { it.id }
+    }
+    override fun saveGoal(goal: Goal, accountId: Long?) {
+        val before = if (goal.id == 0L) 0.0 else goals.value.firstOrNull { it.id == goal.id }?.savedAmount ?: 0.0
+        val id = if (goal.id == 0L) (goals.value.maxOfOrNull { it.id } ?: 0L) + 1L else goal.id
+        val change = DimeAnalytics.roundToCents(goal.savedAmount - before)
+        val updated = if (change != 0.0 && accountId != null) goal.copy(id = id, lastAccountId = accountId) else goal.copy(id = id)
+        goals.value = goals.value.filterNot { it.id == id } + updated
+        if (change != 0.0 && accountId != null) shiftStartingBalance(accountId, -change)
+    }
+    override fun moveGoalMoney(goalId: Long, amount: Double, accountId: Long?) {
+        val goal = goals.value.firstOrNull { it.id == goalId } ?: return
+        val moved = DimeAnalytics.goalMoneyMove(goal.savedAmount, amount)
+        goals.value = goals.value.map {
+            if (it.id == goalId) it.copy(savedAmount = DimeAnalytics.roundToCents(it.savedAmount + moved), lastAccountId = accountId ?: it.lastAccountId) else it
+        }
+        if (accountId != null) shiftStartingBalance(accountId, -moved)
+    }
+    override fun deleteGoal(goalId: Long, returnToAccountId: Long?) {
+        val goal = goals.value.firstOrNull { it.id == goalId } ?: return
+        goals.value = goals.value.filterNot { it.id == goalId }
+        if (returnToAccountId != null) shiftStartingBalance(returnToAccountId, goal.savedAmount)
+    }
+    private fun shiftStartingBalance(accountId: Long, delta: Double) {
+        accounts.value = accounts.value.map { if (it.id == accountId) it.copy(balance = DimeAnalytics.roundToCents(it.balance + delta)) else it }
+    }
 }
 
 class DimeAnalyticsTest {
@@ -97,17 +164,18 @@ class DimeAnalyticsTest {
 
     @Test
     fun splitAndFormatCurrency_handlesDualTonePartsAndZeroDecimalCurrencies() {
-        val parts = DimeAnalytics.splitCurrency(1250.5, CurrencyOption.PHP, showCents = true)
+        val parts = DimeAnalytics.splitCurrency(1250.5, CurrencyOption.PHP)
         assertEquals("₱", parts.prefix)
         assertEquals("1,250.50", parts.digits)
 
-        val smartWhole = DimeAnalytics.splitCurrency(1200.0, CurrencyOption.PHP, showCents = true, smartOmitZeroCents = true)
+        val smartWhole = DimeAnalytics.splitCurrency(1200.0, CurrencyOption.PHP)
         assertEquals("1,200", smartWhole.digits)
 
-        assertEquals("₱1,251", DimeAnalytics.formatCurrency(1250.5, CurrencyOption.PHP, showCents = false))
-        assertEquals("+₱500.00", DimeAnalytics.formatCurrency(500.0, CurrencyOption.PHP, showCents = true, signed = true))
-        assertEquals("-₱250.00", DimeAnalytics.formatCurrency(-250.0, CurrencyOption.PHP, showCents = true))
-        assertEquals("¥3,400", DimeAnalytics.formatCurrency(3400.0, CurrencyOption.JPY, showCents = true))
+        assertEquals("₱1,250.50", DimeAnalytics.formatCurrency(1250.5, CurrencyOption.PHP))
+        assertEquals("12,500.5+1,000", DimeAnalytics.groupThousands("12500.5+1000"))
+        assertEquals("+₱500", DimeAnalytics.formatCurrency(500.0, CurrencyOption.PHP, signed = true))
+        assertEquals("-₱250", DimeAnalytics.formatCurrency(-250.0, CurrencyOption.PHP))
+        assertEquals("¥3,400", DimeAnalytics.formatCurrency(3400.0, CurrencyOption.JPY))
     }
 
     @Test
@@ -481,6 +549,38 @@ class DimeAnalyticsTest {
     }
 
     @Test
+    fun overallBudget_incomeThisCycleAddsToLimit_excludingLoansFutureAndOtherCycles() {
+        val today = LocalDate.of(2026, 12, 12)
+        val salaryCat = Category(id = 20L, name = "Salary", emoji = "💰", colorHex = 0xFF279AF4L, type = TransactionType.INCOME)
+        val debtIncomeCat = Category(
+            id = 21L, name = "Debts & Loans", emoji = "🤝", colorHex = 0xFF859977L,
+            type = TransactionType.INCOME, isDefault = true, systemKey = Category.SYSTEM_KEY_DEBT
+        )
+        val cats = categoriesById + (20L to salaryCat) + (21L to debtIncomeCat)
+        val txs = listOf(
+            Transaction(id = 1, amount = 4000.0, note = "Groceries", categoryId = 1L, type = TransactionType.EXPENSE, dateEpochDay = today.toEpochDay()),
+            Transaction(id = 2, amount = 2000.0, note = "Bonus", categoryId = 20L, type = TransactionType.INCOME, dateEpochDay = today.minusDays(2).toEpochDay()),
+            Transaction(id = 3, amount = 9999.0, note = "Borrowed", categoryId = 21L, type = TransactionType.INCOME, dateEpochDay = today.toEpochDay()),
+            Transaction(id = 4, amount = 7777.0, note = "Future pay", categoryId = 20L, type = TransactionType.INCOME, dateEpochDay = today.plusDays(3).toEpochDay()),
+            Transaction(id = 5, amount = 5555.0, note = "Last month", categoryId = 20L, type = TransactionType.INCOME, dateEpochDay = LocalDate.of(2026, 11, 30).toEpochDay())
+        )
+        val overall = Budget(id = 1L, categoryId = null, limitAmount = 5000.0, period = BudgetPeriod.MONTHLY)
+        // Off by default: income leaves the limit alone.
+        assertEquals(5000.0, DimeAnalytics.calculateBudgetStatus(overall, txs, cats, today).limit, 0.01)
+        val status = DimeAnalytics.calculateBudgetStatus(overall, txs, cats, today, incomeAddsToBudget = true)
+
+        assertEquals(2000.0, status.addedIncome, 0.01)
+        assertEquals(7000.0, status.limit, 0.01)
+        assertEquals(3000.0, status.remaining, 0.01)
+        assertFalse(status.isOverBudget)
+
+        val categoryBudget = Budget(id = 2L, categoryId = 1L, limitAmount = 5000.0, period = BudgetPeriod.MONTHLY)
+        val catStatus = DimeAnalytics.calculateBudgetStatus(categoryBudget, txs, cats, today, incomeAddsToBudget = true)
+        assertEquals(0.0, catStatus.addedIncome, 0.01)
+        assertEquals(5000.0, catStatus.limit, 0.01)
+    }
+
+    @Test
     fun budgetAlertLevelAndPace_classifyThresholdsCorrectly() {
         assertNull(DimeAnalytics.budgetAlertLevel(0.49f))
         assertEquals(50, DimeAnalytics.budgetAlertLevel(0.50f))
@@ -515,8 +615,8 @@ class DimeAnalyticsTest {
     fun csvExportAndImportB20AndF2_neutralizesFormulasAndRoundTrips() {
         val day = LocalDate.of(2026, 12, 12).toEpochDay()
         val txs = listOf(
-            Transaction(id = 1, amount = 125.50, note = "=SUM(A1:A2), \"quoted\"", categoryId = 1L, type = TransactionType.EXPENSE, dateEpochDay = day),
-            Transaction(id = 2, amount = 5000.0, note = "+bonus", categoryId = 3L, type = TransactionType.INCOME, dateEpochDay = day)
+            Transaction(id = 1, amount = 125.50, note = "=SUM(A1:A2), \"quoted\"", categoryId = 1L, type = TransactionType.EXPENSE, dateEpochDay = day, createdAtMillis = 2L),
+            Transaction(id = 2, amount = 5000.0, note = "+bonus", categoryId = 3L, type = TransactionType.INCOME, dateEpochDay = day, createdAtMillis = 1L)
         )
         val csv = DimeAnalytics.exportToCsv(txs, categoriesById, "PHP")
         assertTrue("Formula cells must be apostrophe-prefixed", csv.contains("\"'=SUM(A1:A2), \"\"quoted\"\"\""))
@@ -559,10 +659,10 @@ class DimeAnalyticsTest {
 
     @Test
     fun widgetSizeClassMapping_selectsExpectedLayoutForAllSizes() {
-        assertEquals(BaryaWidgetUpdater.SizeClass.TINY, BaryaWidgetUpdater.sizeClassFor(110, 50))
-        assertEquals(BaryaWidgetUpdater.SizeClass.SMALL, BaryaWidgetUpdater.sizeClassFor(150, 110))
-        assertEquals(BaryaWidgetUpdater.SizeClass.FULL, BaryaWidgetUpdater.sizeClassFor(250, 110))
-        assertEquals(BaryaWidgetUpdater.SizeClass.LARGE, BaryaWidgetUpdater.sizeClassFor(250, 200))
+        assertEquals(WidgetSize.TINY, widgetSizeFor(110f, 50f))
+        assertEquals(WidgetSize.SMALL, widgetSizeFor(150f, 110f))
+        assertEquals(WidgetSize.WIDE, widgetSizeFor(250f, 110f))
+        assertEquals(WidgetSize.WIDE, widgetSizeFor(250f, 200f))
     }
 
     @Test
@@ -584,7 +684,7 @@ class DimeAnalyticsTest {
             Transaction(id = 1, amount = 273.0, note = "Lunch", categoryId = 1L, type = TransactionType.EXPENSE, dateEpochDay = today.toEpochDay())
         )
         val overall = Budget(id = 1L, categoryId = null, limitAmount = 3456.0, period = BudgetPeriod.MONTHLY)
-        val activeLent = Debt(id = 1L, personName = "Yue", note = "Food", totalAmount = 114.0, paidAmount = 0.0, direction = DebtDirection.OWED_TO_ME)
+        val activeLent = Debt(id = 1L, personName = "Yue", note = "Food", totalAmount = 114.0, paidAmount = 0.0, direction = DebtDirection.OWED_TO_ME, createdEpochDay = today.toEpochDay())
         val iOwe = Debt(id = 2L, personName = "Bea", note = "Ticket", totalAmount = 500.0, paidAmount = 0.0, direction = DebtDirection.I_OWE)
 
         // Active OWED_TO_ME deducts ₱114 from budget left; I_OWE does not
@@ -604,5 +704,30 @@ class DimeAnalyticsTest {
         val afterSettled = DimeAnalytics.calculateBudgetStatus(overall, txs, categoriesById, today, allDebts = listOf(settled, iOwe))
         assertEquals(0.0, afterSettled.lentOut, 0.01)
         assertEquals(3183.0, afterSettled.remaining, 0.01)
+    }
+
+    @Test
+    fun customBudgetPeriod_usesPickedRangeAndRepeatsWithSameLength() {
+        val start = java.time.LocalDate.of(2026, 12, 10)
+        fun range(ref: java.time.LocalDate) = DimeAnalytics.budgetCycleRange(
+            period = BudgetPeriod.CUSTOM,
+            cycleDay = 15,
+            referenceDate = ref,
+            customStartEpochDay = start.toEpochDay()
+        )
+        // Inside the picked range
+        assertEquals(start to java.time.LocalDate.of(2026, 12, 24), range(java.time.LocalDate.of(2026, 12, 14)))
+        // Last day still belongs to the first cycle
+        assertEquals(start, range(java.time.LocalDate.of(2026, 12, 24)).first)
+        // Next day rolls into a new 15-day cycle
+        assertEquals(
+            java.time.LocalDate.of(2026, 12, 25) to java.time.LocalDate.of(2027, 1, 8),
+            range(java.time.LocalDate.of(2026, 12, 25))
+        )
+        // Before the start date, the previous same-length cycle applies
+        assertEquals(
+            java.time.LocalDate.of(2026, 11, 25) to java.time.LocalDate.of(2026, 12, 9),
+            range(java.time.LocalDate.of(2026, 12, 1))
+        )
     }
 }

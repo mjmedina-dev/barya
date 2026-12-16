@@ -35,7 +35,10 @@ class BaryaReminderReceiver : BroadcastReceiver() {
                     }
 
                     BaryaReminderScheduler.ACTION_DAILY_DIGEST -> {
+                        DimeDatabase.get(appContext).materializeDueRecurring(LocalDate.now())
+                        BaryaAlerts.checkBudgetThresholds(appContext)
                         BaryaAlerts.postDailyDigest(appContext)
+                        BaryaAlerts.postBackupReminder(appContext)
                         BaryaReminderScheduler.syncDailyDigest(
                             appContext, SettingsStore.load(appContext), forceTomorrow = true
                         )
@@ -49,8 +52,10 @@ class BaryaReminderReceiver : BroadcastReceiver() {
                         BaryaWidgetUpdater.updateAllSync(appContext)
                     }
                 }
-            } catch (_: Exception) {
-                // Never crash a broadcast; the next app start re-arms everything.
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Never crash a broadcast (including OOM during bitmap rendering); next app start re-arms everything.
             } finally {
                 pendingResult.finish()
             }

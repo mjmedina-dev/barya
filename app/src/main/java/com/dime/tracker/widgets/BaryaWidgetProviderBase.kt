@@ -3,11 +3,12 @@ package com.dime.tracker.widgets
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
-import android.os.Build
 import android.os.Bundle
 import com.dime.tracker.reminders.BaryaReminderScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
@@ -30,9 +31,7 @@ abstract class BaryaWidgetProviderBase : AppWidgetProvider() {
         appWidgetId: Int,
         newOptions: Bundle
     ) {
-        // Android 12+ swaps responsive RemoteViews layouts natively inside the launcher
-        // without needing a DB read + IPC round-trip on every drag/resize frame.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return
+        // The drawing is made to measure, so a new size needs a new one.
         runAsync(context) { appContext ->
             BaryaWidgetUpdater.updateAllSync(appContext, intArrayOf(appWidgetId))
         }
@@ -42,16 +41,21 @@ abstract class BaryaWidgetProviderBase : AppWidgetProvider() {
         runAsync(context) { appContext -> BaryaReminderScheduler.scheduleMidnight(appContext) }
     }
 
-    /** Keeps the broadcast alive (goAsync) until the background work finishes. */
-    private fun runAsync(context: Context, block: (Context) -> Unit) {
+    /** Keeps the broadcast alive (goAsync) and serializes updates so rapid taps never race. */
+    protected fun runAsync(context: Context, block: (Context) -> Unit) {
         val appContext = context.applicationContext
         val pending = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
+        widgetScope.launch {
             try {
                 runCatching { block(appContext) }
             } finally {
                 pending.finish()
             }
         }
+    }
+
+    private companion object {
+        @OptIn(ExperimentalCoroutinesApi::class)
+        val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     }
 }

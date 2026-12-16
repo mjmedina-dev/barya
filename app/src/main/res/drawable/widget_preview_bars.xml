@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="314dp"
+    android:height="70dp"
+    android:viewportWidth="314"
+    android:viewportHeight="70">
+    <path android:fillAlpha="0.08" android:fillColor="@color/widget_text_primary" android:pathData="M9,0h20a9,9 0,0 1,9 9v52a9,9 0,0 1,-9 9h-20a9,9 0,0 1,-9 -9v-52a9,9 0,0 1,9 -9z" />
+    <path android:fillAlpha="0.7" android:fillColor="@color/widget_text_primary" android:pathData="M9,41h20a9,9 0,0 1,9 9v11a9,9 0,0 1,-9 9h-20a9,9 0,0 1,-9 -9v-11a9,9 0,0 1,9 -9z" />
+    <path android:fillAlpha="0.08" android:fillColor="@color/widget_text_primary" android:pathData="M55,0h20a9,9 0,0 1,9 9v52a9,9 0,0 1,-9 9h-20a9,9 0,0 1,-9 -9v-52a9,9 0,0 1,9 -9z" />
+    <path android:fillAlpha="0.7" android:fillColor="@color/widget_text_primary" android:pathData="M55,18h20a9,9 0,0 1,9 9v34a9,9 0,0 1,-9 9h-20a9,9 0,0 1,-9 -9v-34a9,9 0,0 1,9 -9z" />
+    <path android:fillAlpha="0.08" android:fillColor="@color/widget_text_primary" android:pathData="M101,0h20a9,9 0,0 1,9 9v52a9,9 0,0 1,-9 9h-20a9,9 0,0 1,-9 -9v-52a9,9 0,0 1,9 -9z" />
+    <path android:fillAlpha="0.7" android:fillColor="@color/widget_text_primary" android:pathData="M101,34h20a9,9 0,0 1,9 9v18a9,9 0,0 1,-9 9h-20a9,9 0,0 1,-9 -9v-18a9,9 0,0 1,9 -9z" />
+    <path android:fillAlpha="0.08" android:fillColor="@color/widget_text_primary" android:pathData="M147,0h20a9,9 0,0 1,9 9v52a9,9 0,0 1,-9 9h-20a9,9 0,0 1,-9 -9v-52a9,9 0,0 1,9 -9z" />
+    <path android:fillAlpha="0.7" android:fillColor="@color/widget_text_primary" android:pathData="M147,7h20a9,9 0,0 1,9 9v45a9,9 0,0 1,-9 9h-20a9,9 0,0 1,-9 -9v-45a9,9 0,0 1,9 -9z" />
+    <path android:fillAlpha="0.08" android:fillColor="@color/widget_text_primary" android:pathData="M193,0h20a9,9 0,0 1,9 9v52a9,9 0,0 1,-9 9h-20a9,9 0,0 1,-9 -9v-52a9,9 0,0 1,9 -9z" />
+    <path android:fillAlpha="1" android:fillColor="@color/widget_text_primary" android:pathData="M193,24h20a9,9 0,0 1,9 9v28a9,9 0,0 1,-9 9h-20a9,9 0,0 1,-9 -9v-28a9,9 0,0 1,9 -9z" />
+    <path android:fillAlpha="0.04" android:fillColor="@color/widget_text_primary" android:pathData="M239,0h20a9,9 0,0 1,9 9v52a9,9 0,0 1,-9 9h-20a9,9 0,0 1,-9 -9v-52a9,9 0,0 1,9 -9z" />
+    <path android:fillAlpha="0.04" android:fillColor="@color/widget_text_primary" android:pathData="M285,0h20a9,9 0,0 1,9 9v52a9,9 0,0 1,-9 9h-20a9,9 0,0 1,-9 -9v-52a9,9 0,0 1,9 -9z" />
+</vector>

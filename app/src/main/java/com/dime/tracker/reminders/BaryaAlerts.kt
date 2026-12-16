@@ -27,6 +27,8 @@ object BaryaAlerts {
     private const val ID_BUDGET_ALERT_BASE = 4300
     private const val ID_BILLS = 4401
     private const val ID_DEBTS = 4402
+    private const val ID_BACKUP = 4403
+    private const val BACKUP_EVERY_MILLIS = 30L * 24 * 60 * 60 * 1000
 
     // ------------------------------------------------------------- budget alerts
 
@@ -44,11 +46,12 @@ object BaryaAlerts {
         today: LocalDate = LocalDate.now(),
         debts: List<Debt> = emptyList()
     ) {
-        if (!settings.budgetAlerts || budgets.isEmpty()) return
+        if (!settings.budgetAlerts || budgets.isEmpty() || !BaryaReminderScheduler.hasNotificationPermission(context)) return
         val prefs = SettingsStore.prefs(context)
         budgets.forEach { budget ->
             val status = DimeAnalytics.calculateBudgetStatus(
-                budget, transactions, categoriesById, today, settings.startWeekOnMonday, debts
+                budget, transactions, categoriesById, today, settings.startWeekOnMonday, debts,
+                settings.incomeAddsToBudget
             )
             val level = DimeAnalytics.budgetAlertLevel(status.progressRatio) ?: return@forEach
             val key = "${SettingsStore.KEY_ALERTED_PREFIX}${budget.id}_${status.cycleStart.toEpochDay()}"
@@ -66,23 +69,53 @@ object BaryaAlerts {
             val body = if (status.isOverBudget) {
                 context.getString(
                     R.string.alert_budget_over_body,
-                    DimeAnalytics.formatCurrency(abs(status.remaining), currency, settings.showCents),
+                    DimeAnalytics.formatCurrency(abs(status.remaining), currency),
                     status.cycleRangeLabel
                 )
             } else {
                 context.getString(
                     R.string.alert_budget_left_body,
-                    DimeAnalytics.formatCurrency(status.remaining, currency, settings.showCents),
-                    DimeAnalytics.formatCurrency(status.dailySafeAllowance, currency, showCents = false),
+                    DimeAnalytics.formatCurrency(status.remaining, currency),
+                    DimeAnalytics.formatCurrency(status.dailySafeAllowance, currency),
                     status.daysRemainingInPeriod
                 )
             }
             post(
                 context, BaryaReminderScheduler.CHANNEL_ALERTS,
                 ID_BUDGET_ALERT_BASE + (budget.id % 1000).toInt(),
-                title, body, LaunchShortcutAction.OPEN_BUDGETS, requestCode = 4310
+                title, body, LaunchShortcutAction.OPEN_BUDGETS, requestCode = 4310,
+                privateLockScreen = settings.hasPasscode || settings.hideWidgetAmounts
             )
         }
+    }
+
+    /** The same, from what's saved: for bills that were logged by themselves while the app was closed. */
+    fun checkBudgetThresholds(context: Context) {
+        val settings = SettingsStore.load(context)
+        if (!settings.budgetAlerts) return
+        val db = DimeDatabase.get(context)
+        checkBudgetThresholds(
+            context, settings, db.getAllBudgets(), db.getAllTransactions(),
+            db.getAllCategories().associateBy { it.id }, debts = db.getAllDebts()
+        )
+    }
+
+    /** Once a month at most: backups are made by hand, and everything is only on this phone. */
+    fun postBackupReminder(context: Context, nowMillis: Long = System.currentTimeMillis()) {
+        if (!SettingsStore.load(context).backupReminder || !BaryaReminderScheduler.hasNotificationPermission(context)) return
+        val prefs = SettingsStore.prefs(context)
+        val last = maxOf(
+            prefs.getLong(SettingsStore.KEY_LAST_BACKUP_AT, 0L), prefs.getLong(SettingsStore.KEY_BACKUP_REMINDED_AT, 0L)
+        )
+        // The month starts counting the first time around.
+        if (last != 0L && nowMillis - last < BACKUP_EVERY_MILLIS) return
+        prefs.edit().putLong(SettingsStore.KEY_BACKUP_REMINDED_AT, nowMillis).apply()
+        if (last == 0L || DimeDatabase.get(context).getAllTransactions().isEmpty()) return
+        post(
+            context, BaryaReminderScheduler.CHANNEL_REMINDERS, ID_BACKUP,
+            context.getString(R.string.backup_reminder_title), context.getString(R.string.backup_reminder_body),
+            LaunchShortcutAction.OPEN_SETTINGS, requestCode = 4430
+        )
     }
 
     fun clearAlertState(context: Context) {
@@ -114,16 +147,17 @@ object BaryaAlerts {
             val primary = budgets.firstOrNull { it.id == settings.widgetBudgetId }
                 ?: budgets.firstOrNull { it.categoryId == null } ?: budgets.first()
             val status = DimeAnalytics.calculateBudgetStatus(
-                primary, transactions, categoriesById, LocalDate.now(), settings.startWeekOnMonday, debts
+                primary, transactions, categoriesById, LocalDate.now(), settings.startWeekOnMonday, debts,
+                settings.incomeAddsToBudget
             )
             val budgetName = status.category?.name ?: context.getString(R.string.budget_overall)
-            val rem = DimeAnalytics.formatCurrency(abs(status.remaining), currency, settings.showCents)
+            val rem = DimeAnalytics.formatCurrency(abs(status.remaining), currency)
             val msg = if (status.isOverBudget) {
                 context.getString(R.string.checkin_over_body, budgetName, rem, status.cycleRangeLabel)
             } else {
                 context.getString(
                     R.string.checkin_left_body, rem, budgetName,
-                    DimeAnalytics.formatCurrency(status.dailySafeAllowance, currency, showCents = false),
+                    DimeAnalytics.formatCurrency(status.dailySafeAllowance, currency),
                     status.daysRemainingInPeriod
                 )
             }
@@ -132,7 +166,8 @@ object BaryaAlerts {
 
         if (!BaryaReminderScheduler.hasNotificationPermission(context)) return false
         BaryaReminderScheduler.ensureChannels(context)
-        val notification = baseBuilder(context, BaryaReminderScheduler.CHANNEL_REMINDERS, title, body)
+        val privateLockScreen = settings.hasPasscode || settings.hideWidgetAmounts
+        val notification = baseBuilder(context, BaryaReminderScheduler.CHANNEL_REMINDERS, title, body, privateLockScreen)
             .setContentIntent(BaryaReminderScheduler.buildActivityPendingIntent(context, tapAction, 4201))
             .addAction(
                 0,
@@ -171,12 +206,13 @@ object BaryaAlerts {
                 val lines = dueTomorrow.map { tx ->
                     val label = tx.note.ifBlank { categoriesById[tx.categoryId]?.name ?: "" }
                     val recurring = if (tx.repeatCycle != RepeatCycle.NONE) " · ${tx.repeatCycle.shortLabel}" else ""
-                    "$label — ${DimeAnalytics.formatCurrency(tx.amount, currency, settings.showCents)}$recurring"
+                    "$label — ${DimeAnalytics.formatCurrency(tx.amount, currency)}$recurring"
                 }
                 post(
                     context, BaryaReminderScheduler.CHANNEL_BILLS, ID_BILLS,
                     context.resources.getQuantityString(R.plurals.bills_due_title, lines.size, lines.size),
-                    lines.joinToString("\n"), LaunchShortcutAction.OPEN_LOG, requestCode = 4410
+                    lines.joinToString("\n"), LaunchShortcutAction.OPEN_LOG, requestCode = 4410,
+                    privateLockScreen = settings.hasPasscode || settings.hideWidgetAmounts
                 )
             }
         }
@@ -188,7 +224,7 @@ object BaryaAlerts {
             }
             if (relevant.isNotEmpty()) {
                 val lines = relevant.map { d ->
-                    val amount = DimeAnalytics.formatCurrency(d.remainingAmount, currency, settings.showCents)
+                    val amount = DimeAnalytics.formatCurrency(d.remainingAmount, currency)
                     val due = d.dueEpochDay!!
                     val whenText = when {
                         due < todayEpoch -> context.getString(R.string.debt_overdue_days, (todayEpoch - due).toInt())
@@ -205,7 +241,8 @@ object BaryaAlerts {
                 post(
                     context, BaryaReminderScheduler.CHANNEL_BILLS, ID_DEBTS,
                     context.resources.getQuantityString(R.plurals.debts_due_title, lines.size, lines.size),
-                    lines.joinToString("\n"), LaunchShortcutAction.OPEN_BUDGETS, requestCode = 4420
+                    lines.joinToString("\n"), LaunchShortcutAction.OPEN_BUDGETS, requestCode = 4420,
+                    privateLockScreen = settings.hasPasscode || settings.hideWidgetAmounts
                 )
             }
         }
@@ -213,14 +250,32 @@ object BaryaAlerts {
 
     // ------------------------------------------------------------------- helpers
 
-    private fun baseBuilder(context: Context, channel: String, title: String, body: String) =
-        NotificationCompat.Builder(context, channel)
+    private fun baseBuilder(
+        context: Context,
+        channel: String,
+        title: String,
+        body: String,
+        privateLockScreen: Boolean = false
+    ): NotificationCompat.Builder {
+        val builder = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_stat_barya)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+        if (privateLockScreen) {
+            val publicVersion = NotificationCompat.Builder(context, channel)
+                .setSmallIcon(R.drawable.ic_stat_barya)
+                .setContentTitle(context.getString(R.string.app_name))
+                .setContentText(context.getString(R.string.notification_private_body))
+                .build()
+            builder
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setPublicVersion(publicVersion)
+        }
+        return builder
+    }
 
     @SuppressLint("MissingPermission")
     private fun post(
@@ -230,11 +285,12 @@ object BaryaAlerts {
         title: String,
         body: String,
         tapAction: LaunchShortcutAction,
-        requestCode: Int
+        requestCode: Int,
+        privateLockScreen: Boolean = false
     ) {
         if (!BaryaReminderScheduler.hasNotificationPermission(context)) return
         BaryaReminderScheduler.ensureChannels(context)
-        val n = baseBuilder(context, channel, title, body)
+        val n = baseBuilder(context, channel, title, body, privateLockScreen)
             .setContentIntent(BaryaReminderScheduler.buildActivityPendingIntent(context, tapAction, requestCode))
             .build()
         runCatching { NotificationManagerCompat.from(context).notify(id, n) }

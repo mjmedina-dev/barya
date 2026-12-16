@@ -32,12 +32,12 @@ object SettingsStore {
         const val BUDGET_ALERTS = "budget_alerts"
         const val BILL_REMINDERS = "bill_reminders"
         const val DEBT_REMINDERS = "debt_reminders"
-        const val SHOW_CENTS = "show_cents"
+        const val BACKUP_REMINDER = "backup_reminder"
+        const val INCOME_TO_BUDGET = "income_adds_to_budget"
         const val PLUS_MINUS = "show_plus_minus"
         const val CALCULATOR = "show_calculator"
         const val INCOME = "income_tracking"
         const val UPCOMING = "show_upcoming"
-        const val LINE_GRAPH = "show_line_graph"
         const val ANIMATED = "animated_charts"
         const val HAPTICS = "haptics_enabled"
         const val SUMMARY = "log_summary_mode"
@@ -51,6 +51,10 @@ object SettingsStore {
     const val KEY_PIN_FAILED_ATTEMPTS = "pin_failed_attempts"
     const val KEY_PIN_LOCKOUT_UNTIL = "pin_lockout_until"
     const val KEY_BACKGROUNDED_AT = "backgrounded_at_millis"
+    const val KEY_PICKER_GRACE_UNTIL = "picker_grace_until_millis"
+    /** When the user last saved a backup, and when they were last reminded to (millis). */
+    const val KEY_LAST_BACKUP_AT = "last_backup_at"
+    const val KEY_BACKUP_REMINDED_AT = "backup_reminded_at"
     const val KEY_ALERTED_PREFIX = "budget_alert_"
 
     fun prefs(context: Context): SharedPreferences =
@@ -58,38 +62,47 @@ object SettingsStore {
 
     fun load(context: Context): AppSettings = load(prefs(context))
 
+    /**
+     * Hashes a legacy plaintext PIN in place, once. Key stretching makes this slow on purpose, so call it off the
+     * main thread. Returns the new hash, or null when there was nothing to do.
+     */
+    fun migrateLegacyPin(prefs: SharedPreferences): String? {
+        val stored = prefs.getString(K.PASSCODE, "") ?: ""
+        if (stored.isEmpty() || PinHasher.isHashed(stored)) return null
+        val hashed = PinHasher.hash(stored)
+        prefs.edit().putString(K.PASSCODE, hashed).apply()
+        return hashed
+    }
+
     fun load(prefs: SharedPreferences): AppSettings {
         fun <E : Enum<E>> enumPref(key: String, default: E, parse: (String) -> E): E =
             runCatching { parse(prefs.getString(key, default.name) ?: default.name) }.getOrDefault(default)
 
-        // One-time migration: hash a legacy plaintext 4-digit PIN in place.
-        var passcode = prefs.getString(K.PASSCODE, "") ?: ""
-        if (passcode.isNotEmpty() && !PinHasher.isHashed(passcode)) {
-            passcode = PinHasher.hash(passcode)
-            prefs.edit().putString(K.PASSCODE, passcode).apply()
-        }
+        // A PIN an old version saved as typed still unlocks: PinHasher.verify compares it once. The repository hashes it
+        // in place with [migrateLegacyPin], off the main thread, since hashing is slow on purpose.
+        val passcode = prefs.getString(K.PASSCODE, "") ?: ""
 
         return AppSettings(
             currencyCode = prefs.getString(K.CURRENCY, "PHP") ?: "PHP",
             themeMode = enumPref(K.THEME, ThemeMode.SYSTEM, ThemeMode::valueOf),
             appFont = enumPref(K.FONT, AppFontChoice.ROUNDED, AppFontChoice::valueOf),
             numberEntryMode = enumPref(K.ENTRY_MODE, NumberEntryMode.DECIMAL, NumberEntryMode::valueOf),
-            startWeekOnMonday = prefs.getBoolean(K.WEEK_MONDAY, true),
+            startWeekOnMonday = prefs.getBoolean(K.WEEK_MONDAY, false),
             passcode = passcode,
             biometricUnlock = prefs.getBoolean(K.BIOMETRIC, false),
             autoLockSeconds = prefs.getInt(K.AUTO_LOCK, 30).coerceAtLeast(0),
             hideWidgetAmounts = prefs.getBoolean(K.HIDE_WIDGET, false),
-            widgetBudgetId = prefs.getLong(K.WIDGET_BUDGET, -1L).takeIf { it > 0 },
+            widgetBudgetId = null, // the widget budget picker was removed; always automatic
             widgetStyle = enumPref(K.WIDGET_STYLE, WidgetStyle.AUTO, WidgetStyle::valueOf),
             budgetAlerts = prefs.getBoolean(K.BUDGET_ALERTS, true),
             billReminders = prefs.getBoolean(K.BILL_REMINDERS, true),
             debtReminders = prefs.getBoolean(K.DEBT_REMINDERS, true),
-            showCents = prefs.getBoolean(K.SHOW_CENTS, true),
+            backupReminder = prefs.getBoolean(K.BACKUP_REMINDER, true),
+            incomeAddsToBudget = prefs.getBoolean(K.INCOME_TO_BUDGET, false),
             showPlusMinusSign = prefs.getBoolean(K.PLUS_MINUS, true),
             showCalculator = prefs.getBoolean(K.CALCULATOR, true),
             incomeTracking = prefs.getBoolean(K.INCOME, true),
             showUpcomingLogs = prefs.getBoolean(K.UPCOMING, true),
-            showLogLineGraph = prefs.getBoolean(K.LINE_GRAPH, false),
             animatedCharts = prefs.getBoolean(K.ANIMATED, true),
             hapticsEnabled = prefs.getBoolean(K.HAPTICS, true),
             logSummaryMode = enumPref(K.SUMMARY, LogSummaryMode.TOTAL_SPENT, LogSummaryMode::valueOf),
@@ -118,12 +131,12 @@ object SettingsStore {
             .putBoolean(K.BUDGET_ALERTS, s.budgetAlerts)
             .putBoolean(K.BILL_REMINDERS, s.billReminders)
             .putBoolean(K.DEBT_REMINDERS, s.debtReminders)
-            .putBoolean(K.SHOW_CENTS, s.showCents)
+            .putBoolean(K.BACKUP_REMINDER, s.backupReminder)
+            .putBoolean(K.INCOME_TO_BUDGET, s.incomeAddsToBudget)
             .putBoolean(K.PLUS_MINUS, s.showPlusMinusSign)
             .putBoolean(K.CALCULATOR, s.showCalculator)
             .putBoolean(K.INCOME, s.incomeTracking)
             .putBoolean(K.UPCOMING, s.showUpcomingLogs)
-            .putBoolean(K.LINE_GRAPH, s.showLogLineGraph)
             .putBoolean(K.ANIMATED, s.animatedCharts)
             .putBoolean(K.HAPTICS, s.hapticsEnabled)
             .putString(K.SUMMARY, s.logSummaryMode.name)

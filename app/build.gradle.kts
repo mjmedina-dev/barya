@@ -16,13 +16,15 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.dime.tracker"
+        applicationId = "com.barya.tracker"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "3.0.0"
+        versionCode = 10
+        versionName = "25.21.11.9"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Only the test copy can fill itself with sample entries.
+        buildConfigField("boolean", "SAMPLE_DATA", "false")
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -68,6 +70,20 @@ android {
                 "proguard-rules.pro"
             )
         }
+        debug {
+            // Installs beside the release build, so testing never touches real data.
+            applicationIdSuffix = ".debug"
+            buildConfigField("boolean", "SAMPLE_DATA", "true")
+        }
+        // The test app at release speed: debug builds of Compose stutter whatever the code does. Installs over the
+        // debug app, keeping its data.
+        create("smooth") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".debug"
+            signingConfig = signingConfigs.getByName("debug")
+            buildConfigField("boolean", "SAMPLE_DATA", "true")
+            matchingFallbacks += "release"
+        }
     }
 
     compileOptions {
@@ -77,6 +93,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -111,6 +128,7 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
+    implementation("dev.chrisbanes.haze:haze:1.7.3")
 
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")

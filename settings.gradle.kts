@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "DimeAndroid"
+rootProject.name = "Barya"
 include(":app")

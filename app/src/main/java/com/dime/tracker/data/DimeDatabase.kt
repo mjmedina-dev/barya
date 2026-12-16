@@ -3,6 +3,7 @@ package com.dime.tracker.data
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
+import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.dime.tracker.model.Budget
@@ -24,6 +25,8 @@ import java.time.LocalDate
  */
 class DimeDatabase private constructor(context: Context) :
     SQLiteOpenHelper(context.applicationContext, DB_NAME, null, DB_VERSION) {
+
+    private val appContext: Context = context.applicationContext
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -57,7 +60,8 @@ class DimeDatabase private constructor(context: Context) :
                 created_at_millis INTEGER NOT NULL,
                 repeat_cycle TEXT NOT NULL DEFAULT 'NONE',
                 template_id INTEGER,
-                last_generated_epoch_day INTEGER
+                last_generated_epoch_day INTEGER,
+                account_id INTEGER
             )
             """.trimIndent()
         )
@@ -72,12 +76,16 @@ class DimeDatabase private constructor(context: Context) :
                 limit_amount REAL NOT NULL,
                 period TEXT NOT NULL DEFAULT 'MONTHLY',
                 cycle_anchor TEXT NOT NULL DEFAULT 'STARTS_ON',
-                cycle_day INTEGER
+                cycle_day INTEGER,
+                custom_start INTEGER,
+                source TEXT NOT NULL DEFAULT 'CASH'
             )
             """.trimIndent()
         )
 
         createDebtsTable(db)
+        addVersion8(db)
+        addVersion9(db)
         seedDefaultCategories(db)
         seedDebtCategories(db)
     }
@@ -89,6 +97,15 @@ class DimeDatabase private constructor(context: Context) :
         if (oldVersion < 3) {
             db.execSQL("ALTER TABLE budgets ADD COLUMN cycle_anchor TEXT NOT NULL DEFAULT 'STARTS_ON'")
             db.execSQL("ALTER TABLE budgets ADD COLUMN cycle_day INTEGER")
+        }
+        if (oldVersion < 5) {
+            db.execSQL("ALTER TABLE budgets ADD COLUMN custom_start INTEGER")
+        }
+        if (oldVersion < 6) {
+            db.execSQL("ALTER TABLE budgets ADD COLUMN source TEXT NOT NULL DEFAULT 'CASH'")
+        }
+        if (oldVersion < 7) {
+            db.execSQL("ALTER TABLE transactions ADD COLUMN account_id INTEGER")
         }
         if (oldVersion < 4) {
             db.execSQL("ALTER TABLE categories ADD COLUMN system_key TEXT")
@@ -107,6 +124,116 @@ class DimeDatabase private constructor(context: Context) :
                 """.trimIndent()
             )
             seedDebtCategories(db)
+        }
+        if (oldVersion < 9) addVersion9(db)
+        if (oldVersion < 8) {
+            addVersion8(db)
+            importLegacyAccountsAndGoals(db)
+        }
+    }
+
+    /** Version 9: a goal keeps its history, the money put into it and taken out. */
+    private fun addVersion9(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS goal_moves (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                goal_id INTEGER NOT NULL,
+                account_id INTEGER,
+                amount REAL NOT NULL,
+                date_epoch_day INTEGER NOT NULL,
+                created_at_millis INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
+    /**
+     * Version 8: accounts, goals and transfers move into the database, so a change to one of them is saved in the
+     * same step as anything it touches; and a settled debt remembers what had been paid before it was settled.
+     */
+    private fun addVersion8(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS accounts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                type TEXT NOT NULL,
+                starting_balance REAL NOT NULL DEFAULT 0,
+                color_hex INTEGER NOT NULL,
+                last_digits TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS goals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                emoji TEXT NOT NULL,
+                color_hex INTEGER NOT NULL,
+                target_amount REAL NOT NULL,
+                saved_amount REAL NOT NULL DEFAULT 0,
+                due_epoch_day INTEGER,
+                last_account_id INTEGER
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS transfers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                from_account_id INTEGER NOT NULL,
+                to_account_id INTEGER NOT NULL,
+                amount REAL NOT NULL,
+                date_epoch_day INTEGER NOT NULL,
+                created_at_millis INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("ALTER TABLE debts ADD COLUMN paid_before_settle REAL")
+    }
+
+    /**
+     * Moves accounts and goals out of the preferences files earlier versions kept them in ([LegacyAccountsAndGoals]),
+     * under the same ids, so entries, budgets and goals still point at the same accounts. Unreadable items are
+     * skipped rather than failing the upgrade.
+     */
+    private fun importLegacyAccountsAndGoals(db: SQLiteDatabase) {
+        val legacy = LegacyAccountsAndGoals.read(appContext)
+        legacy.accounts.forEach { a ->
+            db.insertWithOnConflict("accounts", null, accountValues(a).apply { put("id", a.id) }, SQLiteDatabase.CONFLICT_IGNORE)
+        }
+        legacy.goals.forEach { g ->
+            db.insertWithOnConflict("goals", null, goalValues(g).apply { put("id", g.id) }, SQLiteDatabase.CONFLICT_IGNORE)
+        }
+        keepAccountIdsUnique(db, legacy.nextAccountId - 1)
+    }
+
+    /**
+     * A new account never takes an id that entries, transfers, goals or budgets still point to (a deleted account's),
+     * or it would take that account's money with it.
+     */
+    private fun keepAccountIdsUnique(db: SQLiteDatabase, atLeast: Long = 0L) {
+        fun highest(sql: String) = DatabaseUtils.longForQuery(db, sql, null)
+        val budgetSources = db.rawQuery("SELECT source FROM budgets WHERE source LIKE 'ACCOUNT:%'", null).use { c ->
+            var top = 0L
+            while (c.moveToNext()) top = maxOf(top, Budget.sourceAccountOf(c.getString(0)) ?: 0L)
+            top
+        }
+        val top = maxOf(
+            atLeast,
+            budgetSources,
+            highest("SELECT COALESCE(MAX(id), 0) FROM accounts"),
+            highest("SELECT COALESCE(MAX(account_id), 0) FROM transactions"),
+            highest("SELECT COALESCE(MAX(MAX(from_account_id, to_account_id)), 0) FROM transfers"),
+            highest("SELECT COALESCE(MAX(last_account_id), 0) FROM goals"),
+            highest("SELECT COALESCE(MAX(account_id), 0) FROM goal_moves")
+        )
+        if (top <= 0L) return
+        db.execSQL("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'accounts'", arrayOf<Any>(top))
+        if (highest("SELECT COUNT(*) FROM sqlite_sequence WHERE name = 'accounts'") == 0L) {
+            db.execSQL("INSERT INTO sqlite_sequence(name, seq) VALUES ('accounts', ?)", arrayOf<Any>(top))
         }
     }
 
@@ -231,7 +358,7 @@ class DimeDatabase private constructor(context: Context) :
         readableDatabase.rawQuery(
             """
             SELECT id, amount, note, category_id, type, date_epoch_day, created_at_millis,
-                   repeat_cycle, template_id, last_generated_epoch_day
+                   repeat_cycle, template_id, last_generated_epoch_day, account_id
             FROM transactions
             ORDER BY date_epoch_day DESC, created_at_millis DESC, id DESC
             """.trimIndent(),
@@ -241,16 +368,6 @@ class DimeDatabase private constructor(context: Context) :
         }
         return list
     }
-
-    fun getTransaction(id: Long): Transaction? =
-        readableDatabase.rawQuery(
-            """
-            SELECT id, amount, note, category_id, type, date_epoch_day, created_at_millis,
-                   repeat_cycle, template_id, last_generated_epoch_day
-            FROM transactions WHERE id = ?
-            """.trimIndent(),
-            arrayOf(id.toString())
-        ).use { if (it.moveToFirst()) it.toTransaction() else null }
 
     private fun Cursor.toTransaction() = Transaction(
         id = getLong(0),
@@ -262,7 +379,8 @@ class DimeDatabase private constructor(context: Context) :
         createdAtMillis = getLong(6),
         repeatCycle = runCatching { RepeatCycle.valueOf(getString(7)) }.getOrDefault(RepeatCycle.NONE),
         templateId = if (isNull(8)) null else getLong(8),
-        lastGeneratedEpochDay = if (isNull(9)) null else getLong(9)
+        lastGeneratedEpochDay = if (isNull(9)) null else getLong(9),
+        accountId = if (isNull(10)) null else getLong(10)
     )
 
     private fun transactionValues(tx: Transaction, includeCreated: Boolean) = ContentValues().apply {
@@ -276,6 +394,7 @@ class DimeDatabase private constructor(context: Context) :
         if (tx.templateId != null) put("template_id", tx.templateId) else putNull("template_id")
         if (tx.lastGeneratedEpochDay != null) put("last_generated_epoch_day", tx.lastGeneratedEpochDay)
         else putNull("last_generated_epoch_day")
+        if (tx.accountId != null) put("account_id", tx.accountId) else putNull("account_id")
     }
 
     fun insertTransaction(tx: Transaction): Long =
@@ -283,6 +402,11 @@ class DimeDatabase private constructor(context: Context) :
 
     fun insertTransactions(list: List<Transaction>) = inTransaction {
         list.forEach { insert("transactions", null, transactionValues(it, includeCreated = true)) }
+    }
+
+    /** Re-inserts a deleted row under its old id (Undo), with every column, its account included. */
+    fun restoreTransaction(tx: Transaction) {
+        writableDatabase.insert("transactions", null, transactionValues(tx, includeCreated = true).apply { put("id", tx.id) })
     }
 
     fun updateTransaction(tx: Transaction) {
@@ -335,7 +459,7 @@ class DimeDatabase private constructor(context: Context) :
         val list = mutableListOf<Budget>()
         readableDatabase.rawQuery(
             """
-            SELECT id, category_id, limit_amount, period, cycle_anchor, cycle_day
+            SELECT id, category_id, limit_amount, period, cycle_anchor, cycle_day, custom_start, source
             FROM budgets
             ORDER BY CASE WHEN category_id IS NULL THEN 0 ELSE 1 END, id ASC
             """.trimIndent(),
@@ -349,7 +473,10 @@ class DimeDatabase private constructor(context: Context) :
                         limitAmount = cursor.getDouble(2),
                         period = runCatching { BudgetPeriod.valueOf(cursor.getString(3)) }.getOrDefault(BudgetPeriod.MONTHLY),
                         cycleAnchor = runCatching { BudgetCycleAnchor.valueOf(cursor.getString(4)) }.getOrDefault(BudgetCycleAnchor.STARTS_ON),
-                        cycleDay = if (cursor.isNull(5)) null else cursor.getInt(5)
+                        cycleDay = if (cursor.isNull(5)) null else cursor.getInt(5),
+                        customStartEpochDay = if (cursor.isNull(6)) null else cursor.getLong(6),
+                        source = Budget.sourceOf(cursor.getString(7)),
+                        sourceAccountId = Budget.sourceAccountOf(cursor.getString(7))
                     )
                 )
             }
@@ -358,7 +485,14 @@ class DimeDatabase private constructor(context: Context) :
     }
 
     fun upsertBudget(budget: Budget) = inTransaction {
-        val existingId: Long? = if (budget.categoryId == null) {
+        // An edited budget keeps its row, even when its category changes; a new one replaces any
+        // budget already set for the same category (one budget per category).
+        val editedId: Long? = budget.id.takeIf { it != 0L }?.let { id ->
+            rawQuery("SELECT id FROM budgets WHERE id = ?", arrayOf(id.toString())).use { c ->
+                if (c.moveToFirst()) c.getLong(0) else null
+            }
+        }
+        val existingId: Long? = editedId ?: if (budget.categoryId == null) {
             rawQuery("SELECT id FROM budgets WHERE category_id IS NULL LIMIT 1", null).use { c ->
                 if (c.moveToFirst()) c.getLong(0) else null
             }
@@ -377,6 +511,8 @@ class DimeDatabase private constructor(context: Context) :
             put("period", budget.period.name)
             put("cycle_anchor", budget.cycleAnchor.name)
             if (budget.cycleDay != null) put("cycle_day", budget.cycleDay) else putNull("cycle_day")
+            if (budget.customStartEpochDay != null) put("custom_start", budget.customStartEpochDay) else putNull("custom_start")
+            put("source", budget.sourceKey)
         }
 
         if (existingId != null) {
@@ -391,6 +527,7 @@ class DimeDatabase private constructor(context: Context) :
                 put("period", budget.period.name)
                 put("cycle_anchor", budget.cycleAnchor.name)
                 if (budget.cycleDay != null) put("cycle_day", budget.cycleDay) else putNull("cycle_day")
+                if (budget.customStartEpochDay != null) put("custom_start", budget.customStartEpochDay) else putNull("custom_start")
             }
             update("budgets", cascade, "category_id IS NOT NULL", null)
         }
@@ -408,7 +545,7 @@ class DimeDatabase private constructor(context: Context) :
         readableDatabase.rawQuery(
             """
             SELECT id, person_name, note, emoji, color_hex, total_amount, paid_amount,
-                   direction, created_epoch_day, due_epoch_day, is_settled
+                   direction, created_epoch_day, due_epoch_day, is_settled, paid_before_settle
             FROM debts
             ORDER BY is_settled ASC,
                      CASE WHEN due_epoch_day IS NULL THEN 1 ELSE 0 END ASC,
@@ -430,7 +567,8 @@ class DimeDatabase private constructor(context: Context) :
                         direction = runCatching { DebtDirection.valueOf(cursor.getString(7)) }.getOrDefault(DebtDirection.OWED_TO_ME),
                         createdEpochDay = cursor.getLong(8),
                         dueEpochDay = if (cursor.isNull(9)) null else cursor.getLong(9),
-                        isSettled = cursor.getInt(10) == 1
+                        isSettled = cursor.getInt(10) == 1,
+                        paidBeforeSettle = if (cursor.isNull(11)) null else cursor.getDouble(11)
                     )
                 )
             }
@@ -449,6 +587,7 @@ class DimeDatabase private constructor(context: Context) :
         put("created_epoch_day", debt.createdEpochDay)
         if (debt.dueEpochDay != null) put("due_epoch_day", debt.dueEpochDay) else putNull("due_epoch_day")
         put("is_settled", if (debt.isSettled) 1 else 0)
+        if (debt.paidBeforeSettle != null) put("paid_before_settle", debt.paidBeforeSettle) else putNull("paid_before_settle")
     }
 
     fun insertDebt(debt: Debt): Long = writableDatabase.insert("debts", null, debtValues(debt))
@@ -461,6 +600,243 @@ class DimeDatabase private constructor(context: Context) :
         writableDatabase.delete("debts", "id = ?", arrayOf(debtId.toString()))
     }
 
+    // ------------------------------------------------------------------ accounts
+
+    fun getAllAccounts(): List<Account> {
+        val list = mutableListOf<Account>()
+        readableDatabase.rawQuery(
+            "SELECT id, name, type, starting_balance, color_hex, last_digits FROM accounts ORDER BY id ASC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    Account(
+                        id = c.getLong(0),
+                        name = c.getString(1),
+                        type = AccountType.fromKey(c.getString(2)),
+                        balance = c.getDouble(3),
+                        colorHex = c.getLong(4),
+                        lastDigits = c.getString(5)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    /** [Account.balance] is stored as the starting balance. */
+    private fun accountValues(a: Account) = ContentValues().apply {
+        put("name", a.name.trim())
+        put("type", a.type.key)
+        put("starting_balance", a.balance)
+        put("color_hex", a.colorHex)
+        put("last_digits", a.lastDigits)
+    }
+
+    /** Saves an account, its [Account.balance] being the starting balance; returns its id. */
+    fun upsertAccount(account: Account): Long {
+        if (account.id == 0L) return writableDatabase.insertOrThrow("accounts", null, accountValues(account))
+        writableDatabase.update("accounts", accountValues(account), "id = ?", arrayOf(account.id.toString()))
+        return account.id
+    }
+
+    fun deleteAccount(accountId: Long) {
+        writableDatabase.delete("accounts", "id = ?", arrayOf(accountId.toString()))
+    }
+
+    /** Adds [delta] to an account's starting balance, in whole cents. Runs inside the caller's transaction. */
+    private fun SQLiteDatabase.shiftStartingBalance(accountId: Long, delta: Double) {
+        val current = rawQuery("SELECT starting_balance FROM accounts WHERE id = ?", arrayOf(accountId.toString()))
+            .use { if (it.moveToFirst()) it.getDouble(0) else null } ?: return
+        update(
+            "accounts",
+            ContentValues().apply { put("starting_balance", DimeAnalytics.roundToCents(current + delta)) },
+            "id = ?",
+            arrayOf(accountId.toString())
+        )
+    }
+
+    /** The first launch's setup in one step: the accounts, then the overall budget across all of them. */
+    fun saveStartingSetup(accounts: List<Account>, budget: Budget?) = inTransaction {
+        accounts.forEach { insertOrThrow("accounts", null, accountValues(it.copy(id = 0L))) }
+        if (budget != null) upsertBudget(budget.copy(sourceAccountId = null))
+        Unit
+    }
+
+    // --------------------------------------------------------------------- goals
+
+    fun getAllGoals(): List<Goal> {
+        val list = mutableListOf<Goal>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, name, emoji, color_hex, target_amount, saved_amount, due_epoch_day, last_account_id
+            FROM goals ORDER BY id ASC
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    Goal(
+                        id = c.getLong(0),
+                        name = c.getString(1),
+                        emoji = c.getString(2),
+                        colorHex = c.getLong(3),
+                        targetAmount = c.getDouble(4),
+                        savedAmount = c.getDouble(5),
+                        dueEpochDay = if (c.isNull(6)) null else c.getLong(6),
+                        lastAccountId = if (c.isNull(7)) null else c.getLong(7)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    private fun goalValues(g: Goal) = ContentValues().apply {
+        put("name", g.name.trim())
+        put("emoji", g.emoji)
+        put("color_hex", g.colorHex)
+        put("target_amount", g.targetAmount)
+        put("saved_amount", g.savedAmount)
+        if (g.dueEpochDay != null) put("due_epoch_day", g.dueEpochDay) else putNull("due_epoch_day")
+        if (g.lastAccountId != null) put("last_account_id", g.lastAccountId) else putNull("last_account_id")
+    }
+
+    /**
+     * Saves a goal and records any change in "already saved" in its history. When [accountId] is
+     * provided, the delta is also taken from (or returned to) that account in the same transaction.
+     */
+    fun upsertGoal(goal: Goal, accountId: Long? = null): Long = inTransaction {
+        val before = if (goal.id == 0L) 0.0 else savedInGoal(goal.id) ?: return@inTransaction goal.id
+        val change = DimeAnalytics.roundToCents(goal.savedAmount - before)
+        val savedGoal = if (change != 0.0 && accountId != null) goal.copy(lastAccountId = accountId) else goal
+        val id = if (savedGoal.id == 0L) insertOrThrow("goals", null, goalValues(savedGoal)) else {
+            update("goals", goalValues(savedGoal), "id = ?", arrayOf(savedGoal.id.toString()))
+            savedGoal.id
+        }
+        if (change != 0.0) {
+            insertOrThrow(
+                "goal_moves", null,
+                goalMoveValues(GoalMove(0L, id, accountId, change, LocalDate.now().toEpochDay(), System.currentTimeMillis()))
+            )
+            if (accountId != null) shiftStartingBalance(accountId, -change)
+        }
+        id
+    }
+
+    private fun SQLiteDatabase.savedInGoal(goalId: Long): Double? =
+        rawQuery("SELECT saved_amount FROM goals WHERE id = ?", arrayOf(goalId.toString()))
+            .use { if (it.moveToFirst()) it.getDouble(0) else null }
+
+    /**
+     * Puts money into a goal (a positive [amount]) or takes it out (negative; never more than it holds), taking it
+     * from or putting it back into [accountId] in the same step. With no account, only the goal changes.
+     * Returns what moved.
+     */
+    fun moveGoalMoney(goalId: Long, amount: Double, accountId: Long?): Double = inTransaction {
+        val saved = savedInGoal(goalId) ?: return@inTransaction 0.0
+        val moved = DimeAnalytics.goalMoneyMove(saved, amount)
+        if (moved == 0.0) return@inTransaction 0.0
+        update(
+            "goals",
+            ContentValues().apply {
+                put("saved_amount", DimeAnalytics.roundToCents(saved + moved))
+                if (accountId != null) put("last_account_id", accountId)
+            },
+            "id = ?",
+            arrayOf(goalId.toString())
+        )
+        insertOrThrow(
+            "goal_moves", null,
+            goalMoveValues(GoalMove(0L, goalId, accountId, moved, LocalDate.now().toEpochDay(), System.currentTimeMillis()))
+        )
+        if (accountId != null) shiftStartingBalance(accountId, -moved)
+        moved
+    }
+
+    /** Deletes a goal and, in the same step, puts what it holds back into [returnToAccountId] (none: nowhere). */
+    fun deleteGoal(goalId: Long, returnToAccountId: Long?) = inTransaction {
+        val saved = savedInGoal(goalId) ?: return@inTransaction
+        delete("goals", "id = ?", arrayOf(goalId.toString()))
+        delete("goal_moves", "goal_id = ?", arrayOf(goalId.toString()))
+        if (returnToAccountId != null && saved > 0.0) shiftStartingBalance(returnToAccountId, saved)
+        Unit
+    }
+
+    /** Every goal's history, newest first. */
+    fun getAllGoalMoves(): List<GoalMove> {
+        val list = mutableListOf<GoalMove>()
+        readableDatabase.rawQuery(
+            "SELECT id, goal_id, account_id, amount, date_epoch_day, created_at_millis FROM goal_moves ORDER BY id DESC", null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    GoalMove(
+                        id = c.getLong(0),
+                        goalId = c.getLong(1),
+                        accountId = if (c.isNull(2)) null else c.getLong(2),
+                        amount = c.getDouble(3),
+                        dateEpochDay = c.getLong(4),
+                        createdAtMillis = c.getLong(5)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    private fun goalMoveValues(m: GoalMove) = ContentValues().apply {
+        put("goal_id", m.goalId)
+        if (m.accountId != null) put("account_id", m.accountId) else putNull("account_id")
+        put("amount", m.amount)
+        put("date_epoch_day", m.dateEpochDay)
+        put("created_at_millis", m.createdAtMillis)
+    }
+
+    // ----------------------------------------------------------------- transfers
+
+    fun getAllTransfers(): List<Transfer> {
+        val list = mutableListOf<Transfer>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, from_account_id, to_account_id, amount, date_epoch_day, created_at_millis
+            FROM transfers
+            ORDER BY date_epoch_day DESC, created_at_millis DESC, id DESC
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    Transfer(
+                        id = c.getLong(0),
+                        fromAccountId = c.getLong(1),
+                        toAccountId = c.getLong(2),
+                        amount = c.getDouble(3),
+                        dateEpochDay = c.getLong(4),
+                        createdAtMillis = c.getLong(5)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    private fun transferValues(t: Transfer) = ContentValues().apply {
+        put("from_account_id", t.fromAccountId)
+        put("to_account_id", t.toAccountId)
+        put("amount", t.amount)
+        put("date_epoch_day", t.dateEpochDay)
+        put("created_at_millis", t.createdAtMillis)
+    }
+
+    /** Saves a transfer in one step; one with an id (an undone delete) comes back under that id. Returns its id. */
+    fun insertTransfer(t: Transfer): Long =
+        writableDatabase.insertOrThrow("transfers", null, transferValues(t).apply { if (t.id != 0L) put("id", t.id) })
+
+    fun deleteTransfer(transferId: Long) {
+        writableDatabase.delete("transfers", "id = ?", arrayOf(transferId.toString()))
+    }
+
     // ---------------------------------------------------------------- bulk ops
 
     /** Deletes all user data, including custom categories (built-ins are re-seeded). */
@@ -468,7 +844,13 @@ class DimeDatabase private constructor(context: Context) :
         delete("transactions", null, null)
         delete("budgets", null, null)
         delete("debts", null, null)
-        delete("categories", "is_default = 0", null)
+        delete("categories", "system_key IS NULL", null)
+        delete("transfers", null, null)
+        delete("accounts", null, null)
+        delete("goals", null, null)
+        delete("goal_moves", null, null)
+        seedDefaultCategories(this)
+        seedDebtCategories(this)
         Unit
     }
 
@@ -480,7 +862,11 @@ class DimeDatabase private constructor(context: Context) :
         categories: List<Category>,
         transactions: List<Transaction>,
         budgets: List<Budget>,
-        debts: List<Debt>
+        debts: List<Debt>,
+        accounts: List<Account>? = null,
+        goals: List<Goal>? = null,
+        transfers: List<Transfer>? = null,
+        goalMoves: List<GoalMove>? = null
     ) = inTransaction {
         delete("transactions", null, null)
         delete("budgets", null, null)
@@ -500,10 +886,27 @@ class DimeDatabase private constructor(context: Context) :
                 put("period", b.period.name)
                 put("cycle_anchor", b.cycleAnchor.name)
                 if (b.cycleDay != null) put("cycle_day", b.cycleDay) else putNull("cycle_day")
+                if (b.customStartEpochDay != null) put("custom_start", b.customStartEpochDay) else putNull("custom_start")
+                put("source", b.sourceKey)
             })
         }
         debts.forEach { d -> insertOrThrow("debts", null, debtValues(d).apply { put("id", d.id) }) }
+        // Accounts and transfers go together: the backup's starting balances are what its transfers move from.
+        // A backup from before accounts existed (none in it) leaves the current ones as they are; goals likewise.
+        if (accounts != null) {
+            delete("transfers", null, null)
+            delete("accounts", null, null)
+            accounts.forEach { a -> insertOrThrow("accounts", null, accountValues(a).apply { put("id", a.id) }) }
+            transfers.orEmpty().forEach { t -> insertOrThrow("transfers", null, transferValues(t).apply { put("id", t.id) }) }
+        }
+        if (goals != null) {
+            delete("goals", null, null)
+            delete("goal_moves", null, null)
+            goals.forEach { g -> insertOrThrow("goals", null, goalValues(g).apply { put("id", g.id) }) }
+            goalMoves.orEmpty().forEach { m -> insertOrThrow("goal_moves", null, goalMoveValues(m).apply { put("id", m.id) }) }
+        }
         seedDebtCategories(this)
+        keepAccountIdsUnique(this)
         Unit
     }
 
@@ -511,7 +914,7 @@ class DimeDatabase private constructor(context: Context) :
 
     companion object {
         private const val DB_NAME = "dime_tracker.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 9
 
         @Volatile
         private var instance: DimeDatabase? = null

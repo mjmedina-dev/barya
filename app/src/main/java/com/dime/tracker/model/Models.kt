@@ -1,6 +1,7 @@
 package com.dime.tracker.model
 
 import androidx.compose.runtime.Immutable
+import com.dime.tracker.data.Transfer
 import java.math.RoundingMode
 import java.text.NumberFormat
 import java.time.DayOfWeek
@@ -10,12 +11,12 @@ import java.time.Month
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.time.format.TextStyle
 import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 
 enum class TransactionType(val label: String) {
     EXPENSE("Expense"),
@@ -50,13 +51,17 @@ enum class LogSummaryMode(val heading: String, val menuLabel: String) {
 }
 
 enum class NumberEntryMode(val label: String, val shortLabel: String) {
-    DECIMAL("Type 2 (Decimal Point)", "Type 2"),
-    CENTS_SHIFT("Type 1 (Shift Cents)", "Type 1")
+    DECIMAL("Type 1 (Decimal Point)", "Type 1"),
+    CENTS_SHIFT("Type 2 (Shift Cents)", "Type 2")
 }
 
 enum class BudgetPeriod(val label: String) {
+    DAILY("Daily"),
     WEEKLY("Weekly"),
-    MONTHLY("Monthly")
+    MONTHLY("Monthly"),
+    YEARLY("Yearly"),
+    /** User-picked date range; repeats back-to-back with the same length once it ends. */
+    CUSTOM("Date Range")
 }
 
 enum class BudgetCycleAnchor(val label: String) {
@@ -68,12 +73,13 @@ enum class LaunchShortcutAction {
     OPEN_LOG,
     OPEN_INSIGHTS,
     OPEN_BUDGETS,
+    OPEN_SETTINGS,
     NEW_BUDGET,
     ADD_EXPENSE,
     ADD_INCOME;
 
     companion object {
-        const val EXTRA_KEY = "com.dime.tracker.EXTRA_SHORTCUT_ACTION"
+        const val EXTRA_KEY = "com.barya.tracker.EXTRA_SHORTCUT_ACTION"
 
         fun fromNameOrNull(value: String?): LaunchShortcutAction? =
             entries.firstOrNull { it.name == value }
@@ -83,7 +89,8 @@ enum class LaunchShortcutAction {
 enum class ThemeMode(val label: String) {
     SYSTEM("System"),
     LIGHT("Light"),
-    DARK("Dark")
+    DARK("Dark"),
+    PINK("Pink")
 }
 
 enum class WidgetStyle(val label: String) {
@@ -93,29 +100,49 @@ enum class WidgetStyle(val label: String) {
 }
 
 enum class AppFontChoice(val label: String, val shortLabel: String) {
-    ROUNDED("Rounded (Dime)", "Rounded"),
+    ROUNDED("Rounded (Allo)", "Rounded"),
     ATKINSON("Atkinson Hyperlegible", "Atkinson"),
     SYSTEM("System Sans", "System")
 }
 
-enum class CurrencyOption(
-    val code: String,
-    val symbol: String,
-    val displayName: String,
-    val defaultDecimals: Int = 2
-) {
-    PHP("PHP", "₱", "Philippine Peso"),
-    USD("USD", "$", "US Dollar"),
-    EUR("EUR", "€", "Euro"),
-    GBP("GBP", "£", "British Pound"),
-    JPY("JPY", "¥", "Japanese Yen", defaultDecimals = 0),
-    SGD("SGD", "S$", "Singapore Dollar"),
-    AUD("AUD", "A$", "Australian Dollar"),
-    KRW("KRW", "₩", "South Korean Won", defaultDecimals = 0);
+@Immutable
+class CurrencyOption private constructor(val code: String) {
+    /** Its sign, or its code before the amount when it has none of its own. */
+    val symbol: String = SYMBOLS[code] ?: "$code "
+
+    private val currency = runCatching { java.util.Currency.getInstance(code) }.getOrNull()
+    val displayName: String by lazy { currency?.getDisplayName(Locale.US) ?: code }
+
+    /** Amounts are kept in whole cents, so never more than two. */
+    val defaultDecimals: Int = currency?.defaultFractionDigits?.takeIf { it >= 0 }?.coerceAtMost(2) ?: 2
 
     companion object {
-        fun fromCode(code: String): CurrencyOption =
-            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: PHP
+        private val SYMBOLS = mapOf(
+            "PHP" to "₱", "USD" to "\$", "EUR" to "€", "GBP" to "£", "JPY" to "¥", "KRW" to "₩", "SGD" to "S\$",
+            "AUD" to "A\$", "CAD" to "C\$", "NZD" to "NZ\$", "HKD" to "HK\$", "TWD" to "NT\$", "BRL" to "R\$",
+            "MXN" to "MX\$", "CNY" to "CN¥", "INR" to "₹", "IDR" to "Rp", "MYR" to "RM", "THB" to "฿", "VND" to "₫",
+            "ILS" to "₪", "NGN" to "₦", "UAH" to "₴", "TRY" to "₺", "RUB" to "₽", "KZT" to "₸", "GEL" to "₾",
+            "AZN" to "₼", "BDT" to "৳", "PLN" to "zł", "CZK" to "Kč", "HUF" to "Ft", "ZAR" to "R", "CRC" to "₡",
+            "PYG" to "₲", "GHS" to "GH₵", "MNT" to "₮", "LAK" to "₭", "KHR" to "៛", "PEN" to "S/"
+        )
+
+        /** Dime's currencies (`Currency.currencyCodes`), in its order. */
+        val entries: List<CurrencyOption> = (
+            "AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BOV BRL BSD BTN BWP BYN BZD CAD " +
+            "CDF CHE CHF CHW CLF CLP CNY COP COU CRC CUC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS " +
+            "GIP GMD GNF GTQ GYD HKD HNL HRK HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KPW KRW KWD KYD " +
+            "KZT LAK LBP LKR LRD LSL LTL LVL LYD MAD MDL MGA MKD MMK MNT MOP MUR MVR MWK MXN MXV MYR MZN NAD NGN NIO NOK " +
+            "NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLL SOS SRD SSP STD " +
+            "SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VND VUV WST XAF XAG XAU XBA XBB XCD XDR XFU " +
+            "XOF XPD XPF XPT YER ZAR ZMW"
+            ).split(" ").map(::CurrencyOption)
+
+        private val byCode = entries.associateBy { it.code }
+
+        val PHP: CurrencyOption = byCode.getValue("PHP")
+        val JPY: CurrencyOption = byCode.getValue("JPY")
+
+        fun fromCode(code: String): CurrencyOption = byCode[code.uppercase(Locale.US)] ?: PHP
     }
 }
 
@@ -150,7 +177,9 @@ data class Transaction(
      * Recurring roots only: the last day up to which instances were generated. Generation
      * resumes strictly after this day, so deleted instances are not resurrected.
      */
-    val lastGeneratedEpochDay: Long? = null
+    val lastGeneratedEpochDay: Long? = null,
+    /** The account the money came out of or went into (from Accounts); null when none was picked. */
+    val accountId: Long? = null
 ) {
     val localDate: LocalDate
         get() = LocalDate.ofEpochDay(dateEpochDay)
@@ -163,8 +192,33 @@ data class Budget(
     val limitAmount: Double,
     val period: BudgetPeriod = BudgetPeriod.MONTHLY,
     val cycleAnchor: BudgetCycleAnchor = BudgetCycleAnchor.STARTS_ON,
-    val cycleDay: Int? = null
-)
+    /** For [BudgetPeriod.WEEKLY]/[BudgetPeriod.MONTHLY]: anchor day. For CUSTOM: length in days. */
+    val cycleDay: Int? = null,
+    /** First day of the custom range (CUSTOM period only). */
+    val customStartEpochDay: Long? = null,
+    /** Where the budget's money comes from. */
+    val source: MoneySource = MoneySource.CASH,
+    /** The account (from Accounts) the money comes from, when one is picked. */
+    val sourceAccountId: Long? = null
+) {
+    /** Stored in the source column: "ACCOUNT:<id>", or the kind of money for older budgets. */
+    val sourceKey: String get() = sourceAccountId?.let { "ACCOUNT:$it" } ?: source.name
+
+    companion object {
+        fun sourceAccountOf(key: String?): Long? = key?.takeIf { it.startsWith("ACCOUNT:") }?.removePrefix("ACCOUNT:")?.toLongOrNull()
+        fun sourceOf(key: String?): MoneySource = runCatching { MoneySource.valueOf(key ?: "") }.getOrDefault(MoneySource.CASH)
+    }
+}
+
+/** Where a budget's money comes from. */
+enum class MoneySource(val label: String, val emoji: String) {
+    CASH("Cash", "💵"),
+    DEBIT_CARD("Debit card", "💳"),
+    CREDIT_CARD("Credit card", "💳"),
+    E_WALLET("E-wallet", "📱"),
+    BANK("Bank", "🏦"),
+    SAVINGS("Savings", "🐷")
+}
 
 @Immutable
 data class Debt(
@@ -178,7 +232,9 @@ data class Debt(
     val direction: DebtDirection = DebtDirection.OWED_TO_ME,
     val createdEpochDay: Long = LocalDate.now().toEpochDay(),
     val dueEpochDay: Long? = null,
-    val isSettled: Boolean = false
+    val isSettled: Boolean = false,
+    /** When settled: what had been paid before the payment that settled it, so reopening goes back to it. */
+    val paidBeforeSettle: Double? = null
 ) {
     val remainingAmount: Double
         get() = if (isSettled) 0.0 else (totalAmount - paidAmount).coerceAtLeast(0.0)
@@ -209,7 +265,7 @@ data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val appFont: AppFontChoice = AppFontChoice.ROUNDED,
     val numberEntryMode: NumberEntryMode = NumberEntryMode.DECIMAL,
-    val startWeekOnMonday: Boolean = true,
+    val startWeekOnMonday: Boolean = false,
     /** Salted hash produced by [PinHasher.hash]; empty when no PIN is set. Never the raw PIN. */
     val passcode: String = "",
     val biometricUnlock: Boolean = false,
@@ -222,12 +278,14 @@ data class AppSettings(
     val budgetAlerts: Boolean = true,
     val billReminders: Boolean = true,
     val debtReminders: Boolean = true,
-    val showCents: Boolean = true,
+    /** A notification when the last backup is a month old. */
+    val backupReminder: Boolean = true,
+    /** Whether income received in a cycle raises the overall budget's limit. */
+    val incomeAddsToBudget: Boolean = false,
     val showPlusMinusSign: Boolean = true,
     val showCalculator: Boolean = true,
     val incomeTracking: Boolean = true,
     val showUpcomingLogs: Boolean = true,
-    val showLogLineGraph: Boolean = false,
     val animatedCharts: Boolean = true,
     val hapticsEnabled: Boolean = true,
     val logSummaryMode: LogSummaryMode = LogSummaryMode.TOTAL_SPENT,
@@ -298,15 +356,6 @@ data class CategoryBreakdownItem(
 )
 
 @Immutable
-data class TrendBar(
-    val label: String,
-    val compactValue: String,
-    val expense: Double,
-    val income: Double,
-    val isCurrent: Boolean = false
-)
-
-@Immutable
 data class BudgetStatus(
     val budget: Budget,
     val category: Category?,
@@ -323,8 +372,10 @@ data class BudgetStatus(
     val cycleRangeLabel: String,
     /** Expenses dated after the reference date but inside this cycle (not counted as spent). */
     val scheduled: Double = 0.0,
-    /** Unsettled money currently lent out (OWED_TO_ME) deducted from an overall budget. */
-    val lentOut: Double = 0.0
+    /** Money lent out (OWED_TO_ME) during this cycle and not yet paid back, deducted from an overall budget. */
+    val lentOut: Double = 0.0,
+    /** Income received this cycle (excluding loan transfers), when it raises the budget; already included in [limit]. */
+    val addedIncome: Double = 0.0
 )
 
 /**
@@ -447,16 +498,11 @@ object DimeAnalytics {
     fun splitCurrency(
         amount: Double,
         currency: CurrencyOption,
-        showCents: Boolean = true,
-        signed: Boolean = false,
-        smartOmitZeroCents: Boolean = false
+        signed: Boolean = false
     ): CurrencyParts {
-        val hasNonZeroCents = kotlin.math.round(abs(amount) * 100.0).toLong() % 100L != 0L
-        val decimals = when {
-            currency.defaultDecimals == 0 || !showCents -> 0
-            smartOmitZeroCents && !hasNonZeroCents -> 0
-            else -> currency.defaultDecimals
-        }
+        // Cents are never rounded away; they're only left out when there are none.
+        val hasCents = kotlin.math.round(abs(amount) * 100.0).toLong() % 100L != 0L
+        val decimals = if (hasCents) max(2, currency.defaultDecimals) else 0
         val formatter = when (decimals) {
             0 -> INT_NUMBER_FMT.get()!!
             2 -> DEC2_NUMBER_FMT.get()!!
@@ -477,26 +523,88 @@ object DimeAnalytics {
         )
     }
 
+    /** An amount as shown everywhere in the app: cents only when there are some ("₱120", "₱95.50"). */
     fun formatCurrency(
         amount: Double,
         currency: CurrencyOption,
-        showCents: Boolean = true,
         signed: Boolean = false
     ): String {
-        val parts = splitCurrency(amount, currency, showCents, signed)
+        val parts = splitCurrency(amount, currency, signed)
         return parts.prefix + parts.digits
     }
 
-    fun formatCompactBarValue(amount: Double): String {
-        val mag = kotlin.math.round(abs(amount))
-        if (mag <= 0) return ""
-        return when {
-            mag >= 1_000_000 -> "%.1fM".format(Locale.US, mag / 1_000_000.0).replace(".0M", "M")
-            mag >= 10_000 -> "%.0fK".format(Locale.US, mag / 1_000.0)
-            mag >= 1_000 -> "%.1fK".format(Locale.US, mag / 1_000.0).replace(".0K", "K")
-            else -> mag.toLong().toString()
-        }
+    /**
+     * An amount as text for an input field: at most two decimals, no trailing zeros, and never
+     * "1.0E7" or "99.89999999999999" (which the fields' own checks would then refuse to edit).
+     */
+    fun amountInputText(amount: Double): String {
+        if (!amount.isFinite()) return ""
+        val plain = java.math.BigDecimal.valueOf(amount).setScale(2, RoundingMode.HALF_UP).toPlainString()
+        return if ('.' in plain) plain.trimEnd('0').trimEnd('.') else plain
     }
+
+    private val WHOLE_PART = Regex("(?<![.,\\d])\\d{4,}")
+
+    /** A typed amount or sum with its thousands marked: "12500.5" as "12,500.5". */
+    fun groupThousands(text: String): String =
+        text.replace(WHOLE_PART) { it.value.reversed().chunked(3).joinToString(",").reversed() }
+
+    private val AMOUNT_INPUT = Regex("^\\d*[.,]?\\d{0,2}$")
+    private val SIGNED_AMOUNT_INPUT = Regex("^-?\\d*[.,]?\\d{0,2}$")
+
+    /** Whether [text] may stand in an amount field: digits, one decimal mark ("." or ","), two decimals at most. */
+    fun isAmountInput(text: String, allowNegative: Boolean = false): Boolean =
+        text.isEmpty() || text.matches(if (allowNegative) SIGNED_AMOUNT_INPUT else AMOUNT_INPUT)
+
+    /** An amount field's value, with "," read as the decimal mark; null when it isn't a number yet. */
+    fun parseAmountInput(text: String): Double? = text.replace(',', '.').toDoubleOrNull()
+
+    /**
+     * Whole cents, so stored amounts and balances don't pick up binary noise (0.1 + 0.2 = 0.30000000000000004).
+     * Halves round away from zero, as in [amountInputText], so a field and what it saves always agree.
+     */
+    fun roundToCents(amount: Double): Double =
+        if (!amount.isFinite()) amount
+        else java.math.BigDecimal.valueOf(amount).setScale(2, RoundingMode.HALF_UP).toDouble()
+
+    /**
+     * How far each account's balance has moved from its starting balance: income into it minus spending out of it,
+     * plus transfers into it minus transfers out of it, counting what is dated [today] or earlier. One pass over
+     * each list, for every account at once.
+     */
+    fun accountNetFlows(
+        transactions: List<Transaction>,
+        today: LocalDate,
+        transfers: List<Transfer> = emptyList()
+    ): Map<Long, Double> {
+        val todayEpoch = today.toEpochDay()
+        val flows = HashMap<Long, Double>()
+        for (t in transactions) {
+            val id = t.accountId ?: continue
+            if (t.dateEpochDay > todayEpoch) continue
+            flows[id] = (flows[id] ?: 0.0) + if (t.type == TransactionType.INCOME) t.amount else -t.amount
+        }
+        for (t in transfers) {
+            if (t.dateEpochDay > todayEpoch) continue
+            flows[t.fromAccountId] = (flows[t.fromAccountId] ?: 0.0) - t.amount
+            flows[t.toAccountId] = (flows[t.toAccountId] ?: 0.0) + t.amount
+        }
+        return flows
+    }
+
+    /**
+     * What moves when [requested] is put into a goal holding [saved] (positive) or taken out of it (negative):
+     * never more out than it holds. In whole cents.
+     */
+    fun goalMoneyMove(saved: Double, requested: Double): Double =
+        roundToCents(if (requested < 0.0) -minOf(-requested, saved.coerceAtLeast(0.0)) else requested)
+
+    /** Whether an entry is a loan moving in or out ("Debts & Loans"): money changing hands, not spending or income. */
+    fun isLoanEntry(tx: Transaction, categoriesById: Map<Long, Category>): Boolean =
+        categoriesById[tx.categoryId]?.systemKey == Category.SYSTEM_KEY_DEBT
+
+    /** The starting balance to store so that, with [netFlow] on top, an account shows [shownBalance]. */
+    fun startingBalance(shownBalance: Double, netFlow: Double): Double = roundToCents(shownBalance - netFlow)
 
     fun periodRange(
         period: TimePeriod,
@@ -598,78 +706,6 @@ object DimeAnalytics {
             .sortedByDescending { it.totalAmount }
     }
 
-    fun calculateTrendBars(
-        allTransactions: List<Transaction>,
-        period: TimePeriod,
-        referenceDate: LocalDate = LocalDate.now(),
-        startWeekOnMonday: Boolean = true,
-        periodOffset: Int = 0
-    ): List<TrendBar> {
-        return when (period) {
-            TimePeriod.TODAY, TimePeriod.WEEK -> {
-                val range = periodRange(TimePeriod.WEEK, referenceDate, startWeekOnMonday, periodOffset)!!
-                (0L..6L).map { offset ->
-                    val day = range.first.plusDays(offset)
-                    val epoch = day.toEpochDay()
-                    val dayTx = allTransactions.filter { it.dateEpochDay == epoch }
-                    val exp = dayTx.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amount }
-                    val inc = dayTx.filter { it.type == TransactionType.INCOME }.sumOf { it.amount }
-                    TrendBar(
-                        label = day.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.US).take(3),
-                        compactValue = formatCompactBarValue(exp),
-                        expense = exp,
-                        income = inc,
-                        isCurrent = day == referenceDate
-                    )
-                }
-            }
-            TimePeriod.MONTH -> {
-                val ym = YearMonth.from(referenceDate).plusMonths(periodOffset.toLong())
-                val buckets = listOf(
-                    1 to 7,
-                    8 to 14,
-                    15 to 21,
-                    22 to 28,
-                    29 to ym.lengthOfMonth()
-                ).filter { it.first <= it.second }
-
-                buckets.map { (startDay, endDay) ->
-                    val startEpoch = ym.atDay(startDay).toEpochDay()
-                    val endEpoch = ym.atDay(endDay).toEpochDay()
-                    val slice = allTransactions.filter { it.dateEpochDay in startEpoch..endEpoch }
-                    val exp = slice.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amount }
-                    val inc = slice.filter { it.type == TransactionType.INCOME }.sumOf { it.amount }
-                    val label = if (startDay == endDay) "$startDay" else "$startDay–$endDay"
-                    TrendBar(
-                        label = label,
-                        compactValue = formatCompactBarValue(exp),
-                        expense = exp,
-                        income = inc,
-                        isCurrent = ym == YearMonth.from(referenceDate) && referenceDate.dayOfMonth in startDay..endDay
-                    )
-                }
-            }
-            TimePeriod.YEAR, TimePeriod.ALL -> {
-                val year = referenceDate.year + periodOffset
-                Month.entries.map { month ->
-                    val ym = YearMonth.of(year, month)
-                    val startEpoch = ym.atDay(1).toEpochDay()
-                    val endEpoch = ym.atEndOfMonth().toEpochDay()
-                    val slice = allTransactions.filter { it.dateEpochDay in startEpoch..endEpoch }
-                    val exp = slice.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amount }
-                    val inc = slice.filter { it.type == TransactionType.INCOME }.sumOf { it.amount }
-                    TrendBar(
-                        label = month.getDisplayName(TextStyle.NARROW, Locale.US),
-                        compactValue = formatCompactBarValue(exp),
-                        expense = exp,
-                        income = inc,
-                        isCurrent = year == referenceDate.year && month == referenceDate.month
-                    )
-                }
-            }
-        }
-    }
-
     fun calculateSparklinePoints(
         periodTransactions: List<Transaction>,
         mode: LogSummaryMode
@@ -725,9 +761,20 @@ object DimeAnalytics {
         cycleAnchor: BudgetCycleAnchor = BudgetCycleAnchor.STARTS_ON,
         cycleDay: Int? = null,
         referenceDate: LocalDate = LocalDate.now(),
-        startWeekOnMonday: Boolean = true
+        startWeekOnMonday: Boolean = true,
+        customStartEpochDay: Long? = null
     ): Pair<LocalDate, LocalDate> {
         return when (period) {
+            BudgetPeriod.DAILY -> referenceDate to referenceDate
+            BudgetPeriod.YEARLY -> LocalDate.of(referenceDate.year, 1, 1) to LocalDate.of(referenceDate.year, 12, 31)
+            BudgetPeriod.CUSTOM -> {
+                val length = (cycleDay ?: 30).coerceAtLeast(1).toLong()
+                val anchorEpoch = customStartEpochDay ?: referenceDate.toEpochDay()
+                val cycles = Math.floorDiv(referenceDate.toEpochDay() - anchorEpoch, length)
+                val start = LocalDate.ofEpochDay(anchorEpoch + cycles * length)
+                start to start.plusDays(length - 1)
+            }
+
             BudgetPeriod.WEEKLY -> {
                 val defaultIsoDay = when {
                     cycleAnchor == BudgetCycleAnchor.STARTS_ON ->
@@ -779,14 +826,16 @@ object DimeAnalytics {
         categoriesById: Map<Long, Category>,
         referenceDate: LocalDate = LocalDate.now(),
         startWeekOnMonday: Boolean = true,
-        allDebts: List<Debt> = emptyList()
+        allDebts: List<Debt> = emptyList(),
+        incomeAddsToBudget: Boolean = false
     ): BudgetStatus {
         val (start, end) = budgetCycleRange(
             period = budget.period,
             cycleAnchor = budget.cycleAnchor,
             cycleDay = budget.cycleDay,
             referenceDate = referenceDate,
-            startWeekOnMonday = startWeekOnMonday
+            startWeekOnMonday = startWeekOnMonday,
+            customStartEpochDay = budget.customStartEpochDay
         )
 
         val startEpoch = start.toEpochDay()
@@ -797,6 +846,7 @@ object DimeAnalytics {
             .asSequence()
             .filter { it.type == TransactionType.EXPENSE }
             .filter { it.dateEpochDay in startEpoch..endEpoch }
+            .filter { budget.sourceAccountId == null || it.accountId == budget.sourceAccountId }
             .filter { tx ->
                 if (budget.categoryId != null) {
                     tx.categoryId == budget.categoryId
@@ -810,38 +860,57 @@ object DimeAnalytics {
         // Future-dated (scheduled) expenses are reported separately, not as already spent.
         val txSpent = inCycle.filter { it.dateEpochDay <= refEpoch }.sumOf { it.amount }
         val scheduled = inCycle.filter { it.dateEpochDay > refEpoch }.sumOf { it.amount }
-        // Unsettled money owed to the user reduces available overall budget until repaid/settled.
+        // Money lent out during this cycle (up to today, like spending) counts as spent from the overall budget
+        // until it's paid back. A loan from an earlier cycle counted in that cycle, so it doesn't lower every
+        // cycle after it.
         val lentOut = if (budget.categoryId == null) {
             allDebts
-                .filter { it.direction == DebtDirection.OWED_TO_ME && !it.isSettled && it.remainingAmount > 0.005 }
+                .filter {
+                    it.direction == DebtDirection.OWED_TO_ME && !it.isSettled && it.remainingAmount > 0.005 &&
+                        it.createdEpochDay in startEpoch..minOf(endEpoch, refEpoch)
+                }
                 .sumOf { it.remainingAmount }
         } else 0.0
         val spent = txSpent + lentOut
 
-        val remaining = budget.limitAmount - spent
+        // When the user wants it to, income received this cycle tops up the overall budget. Loan transfers are
+        // excluded: repayments are already handled by the shrinking lentOut amount above.
+        val addedIncome = if (incomeAddsToBudget && budget.categoryId == null) {
+            allTransactions
+                .asSequence()
+                .filter { it.type == TransactionType.INCOME }
+                .filter { it.dateEpochDay in startEpoch..min(endEpoch, refEpoch) }
+                .filter { budget.sourceAccountId == null || it.accountId == budget.sourceAccountId }
+                .filter { categoriesById[it.categoryId]?.systemKey != Category.SYSTEM_KEY_DEBT }
+                .sumOf { it.amount }
+        } else 0.0
+        val effectiveLimit = budget.limitAmount + addedIncome
+
+        val remaining = effectiveLimit - spent
         val totalDaysInPeriod = max(1, (endEpoch - startEpoch + 1).toInt())
         val elapsedDays = (referenceDate.toEpochDay() - startEpoch + 1).toInt().coerceIn(1, totalDaysInPeriod)
         val elapsedRatio = (elapsedDays.toFloat() / totalDaysInPeriod.toFloat()).coerceIn(0f, 1f)
         val daysLeft = max(1, ChronoUnit.DAYS.between(referenceDate, end).toInt() + 1)
         val dailySafe = if (remaining > 0) remaining / daysLeft else 0.0
-        val ratio = if (budget.limitAmount > 0) (spent / budget.limitAmount).toFloat() else 0f
+        val ratio = if (effectiveLimit > 0) (spent / effectiveLimit).toFloat() else 0f
 
         return BudgetStatus(
             budget = budget,
             category = budget.categoryId?.let { categoriesById[it] },
             spent = spent,
-            limit = budget.limitAmount,
+            limit = effectiveLimit,
             remaining = remaining,
             progressRatio = ratio,
             elapsedPeriodRatio = elapsedRatio,
             daysRemainingInPeriod = daysLeft,
             dailySafeAllowance = dailySafe,
-            isOverBudget = spent > budget.limitAmount + 0.001,
+            isOverBudget = spent > effectiveLimit + 0.001,
             cycleStart = start,
             cycleEnd = end,
             cycleRangeLabel = formatCycleRange(start, end),
             scheduled = scheduled,
-            lentOut = lentOut
+            lentOut = lentOut,
+            addedIncome = addedIncome
         )
     }
 
@@ -895,17 +964,28 @@ object DimeAnalytics {
         val nowSettled = (debt.totalAmount - nextPaid) <= 0.005
         return debt.copy(
             paidAmount = if (nowSettled) debt.totalAmount else nextPaid,
-            isSettled = nowSettled
+            isSettled = nowSettled,
+            // Reopening goes back to what had been paid before this payment settled it.
+            paidBeforeSettle = when {
+                !nowSettled -> null
+                debt.isSettled -> debt.paidBeforeSettle
+                else -> debt.paidAmount
+            }
         )
     }
 
-    fun nextOccurrence(date: LocalDate, cycle: RepeatCycle): LocalDate? {
-        return when (cycle) {
-            RepeatCycle.NONE -> null
-            RepeatCycle.DAILY -> date.plusDays(1)
-            RepeatCycle.WEEKLY -> date.plusWeeks(1)
-            RepeatCycle.MONTHLY -> date.plusMonths(1)
-            RepeatCycle.YEARLY -> date.plusYears(1)
+    /**
+     * What a settled debt counts as paid once reopened: what had been paid before the payment that settled it.
+     * A debt settled before that was kept falls back to taking off its settling payment, when that was logged
+     * ([loggedSettlingPayment]); with neither, nothing is known, so it starts again from nothing paid. So does one
+     * whose earlier payments already covered it (its total was lowered to them), or it would reopen owing nothing.
+     */
+    fun reopenedPaidAmount(debt: Debt, loggedSettlingPayment: Double?): Double {
+        val before = debt.paidBeforeSettle
+        return when {
+            before != null && before < debt.totalAmount - 0.005 -> before.coerceAtLeast(0.0)
+            loggedSettlingPayment != null -> (debt.paidAmount - loggedSettlingPayment).coerceAtLeast(0.0)
+            else -> 0.0
         }
     }
 
@@ -998,13 +1078,76 @@ object DimeAnalytics {
                             dateEpochDay = epoch,
                             createdAtMillis = System.currentTimeMillis(),
                             repeatCycle = RepeatCycle.NONE,
-                            templateId = root.id
+                            templateId = root.id,
+                            accountId = root.accountId
                         )
                     )
                 }
             }
         }
         return generated
+    }
+
+    /**
+     * What saving [tx] writes: the entry itself and, when its series changes, [root], the entry the series repeats
+     * from. A generated entry never repeats by itself while its series runs (every charge would come twice): picking
+     * another rhythm, or none, changes the series from [today] on. With the series gone or stopped, it starts a new
+     * one, also from [today] on, so charges already logged aren't logged again. An entry without an id is one being
+     * brought back (Undo), which changes nothing about its series.
+     */
+    fun repeatEdit(tx: Transaction, root: Transaction?, today: LocalDate): Pair<Transaction, Transaction?> {
+        if (tx.templateId == null || tx.id == 0L) return tx to null
+        val todayEpoch = today.toEpochDay()
+        if (root != null && root.repeatCycle != RepeatCycle.NONE) {
+            val entry = tx.copy(repeatCycle = RepeatCycle.NONE, lastGeneratedEpochDay = null)
+            if (tx.repeatCycle == root.repeatCycle) return entry to null
+            return entry to root.copy(
+                repeatCycle = tx.repeatCycle,
+                lastGeneratedEpochDay = maxOf(root.lastGeneratedEpochDay ?: root.dateEpochDay, todayEpoch)
+            )
+        }
+        if (tx.repeatCycle == RepeatCycle.NONE) return tx to null
+        return tx.copy(templateId = null, lastGeneratedEpochDay = maxOf(tx.dateEpochDay, todayEpoch)) to null
+    }
+
+    /** A repeating entry's next charge: its first one after the last that was logged, or [today] onwards. */
+    fun nextCharge(root: Transaction, today: LocalDate): LocalDate {
+        // One that hasn't started yet is first charged on its own day.
+        if (root.dateEpochDay > today.toEpochDay()) return root.localDate
+        val after = maxOf(root.lastGeneratedEpochDay ?: root.dateEpochDay, today.toEpochDay() - 1)
+        return nextRecurringDate(root, LocalDate.ofEpochDay(after)) ?: root.localDate
+    }
+
+    /** How many of a repeating entry's charges fall in [from]..[to]. */
+    fun chargesBetween(root: Transaction, from: LocalDate, to: LocalDate): Int {
+        val first = if (root.dateEpochDay in from.toEpochDay()..to.toEpochDay()) 1 else 0
+        return first + recurringDatesBetween(root, from.minusDays(1), to).size
+    }
+
+    /**
+     * The likely total by [end]: what's [spent] so far, the day-to-day pace since [trackedFrom] over the days left,
+     * and what is already known to be coming (repeating charges and entries dated ahead). Null when there is too
+     * little to go on: fewer than three expenses, or no more than two days.
+     *
+     * @param expenses the period's expenses up to [today]; [all] every entry, without loans.
+     */
+    fun forecastSpending(
+        expenses: List<Transaction>, all: List<Transaction>, trackedFrom: LocalDate, today: LocalDate, end: LocalDate
+    ): Double? {
+        val elapsed = ChronoUnit.DAYS.between(trackedFrom, today) + 1
+        if (expenses.size < 3 || elapsed <= 2) return null
+        val daysLeft = max(0L, ChronoUnit.DAYS.between(today, end))
+        val dayToDay = expenses.filter { it.templateId == null && it.repeatCycle == RepeatCycle.NONE }.sumOf { it.amount }
+        val ahead = today.toEpochDay() + 1..end.toEpochDay()
+        val coming = all.filter { it.type == TransactionType.EXPENSE }.sumOf {
+            when {
+                it.repeatCycle != RepeatCycle.NONE && it.templateId == null ->
+                    chargesBetween(it, today.plusDays(1), end) * it.amount
+                it.dateEpochDay in ahead -> it.amount
+                else -> 0.0
+            }
+        }
+        return expenses.sumOf { it.amount } + dayToDay / elapsed * daysLeft + coming
     }
 
     /** Next occurrence of [root] strictly after [after], or null for non-recurring rows. */
@@ -1131,24 +1274,38 @@ object DimeAnalytics {
 
     data class CsvImportResult(val rows: List<CsvImportRow>, val skippedLines: Int)
 
-    /** RFC-4180 style line splitter (handles quoted cells, escaped quotes, embedded commas). */
-    fun splitCsvLine(line: String): List<String> {
-        val cells = mutableListOf<String>()
-        val cur = StringBuilder()
+    /**
+     * Splits CSV text into rows of cells (RFC 4180): a quoted cell may hold commas, doubled quotes and line breaks,
+     * so a note written over two lines stays one cell of one row. Rows with nothing but blank cells are dropped.
+     */
+    fun parseCsvRows(text: String): List<List<String>> {
+        val rows = mutableListOf<List<String>>()
+        val row = mutableListOf<String>()
+        val cell = StringBuilder()
         var inQuotes = false
+        fun endRow() {
+            row.add(cell.toString())
+            cell.clear()
+            if (row.any { it.isNotBlank() }) rows.add(row.map { it.replace("\r\n", "\n").trim() })
+            row.clear()
+        }
         var i = 0
-        while (i < line.length) {
-            val ch = line[i]
+        while (i < text.length) {
+            val ch = text[i]
             when {
-                inQuotes && ch == '"' && i + 1 < line.length && line[i + 1] == '"' -> { cur.append('"'); i++ }
+                inQuotes && ch == '"' && i + 1 < text.length && text[i + 1] == '"' -> { cell.append('"'); i++ }
                 ch == '"' -> inQuotes = !inQuotes
-                ch == ',' && !inQuotes -> { cells.add(cur.toString()); cur.clear() }
-                else -> cur.append(ch)
+                ch == ',' && !inQuotes -> { row.add(cell.toString()); cell.clear() }
+                (ch == '\n' || ch == '\r') && !inQuotes -> {
+                    if (ch == '\r' && i + 1 < text.length && text[i + 1] == '\n') i++
+                    endRow()
+                }
+                else -> cell.append(ch)
             }
             i++
         }
-        cells.add(cur.toString())
-        return cells.map { it.trim() }
+        if (cell.isNotEmpty() || row.isNotEmpty()) endRow()
+        return rows
     }
 
     private val IMPORT_DATE_FORMATS = listOf(
@@ -1174,25 +1331,24 @@ object DimeAnalytics {
      * Without a Type column, negative amounts are expenses and positive ones income.
      */
     fun parseCsvImport(text: String): CsvImportResult {
-        val lines = text.lineSequence().map { it.trimEnd('\r') }.filter { it.isNotBlank() }.toList()
-        if (lines.isEmpty()) return CsvImportResult(emptyList(), 0)
-        val header = splitCsvLine(lines.first()).map { it.lowercase(Locale.US).removePrefix("\uFEFF") }
+        val rows = parseCsvRows(text)
+        if (rows.isEmpty()) return CsvImportResult(emptyList(), 0)
+        val header = rows.first().map { it.lowercase(Locale.US).removePrefix("\uFEFF") }
         fun col(vararg names: String) = header.indexOfFirst { it in names }
         val dateCol = col("date")
         val typeCol = col("type")
         val catCol = col("category")
         val amountCol = col("amount")
         val noteCol = col("note", "description", "memo", "notes")
-        if (dateCol < 0 || amountCol < 0) return CsvImportResult(emptyList(), lines.size - 1)
+        if (dateCol < 0 || amountCol < 0) return CsvImportResult(emptyList(), rows.size - 1)
 
         var skipped = 0
-        val rows = lines.drop(1).mapNotNull { line ->
-            val cells = splitCsvLine(line)
+        val parsed = rows.drop(1).mapNotNull { cells ->
             val date = cells.getOrNull(dateCol)?.let(::parseImportDate)
             val rawAmount = cells.getOrNull(amountCol)
                 ?.replace(CSV_AMOUNT_CLEAN_REGEX, "")
                 ?.toDoubleOrNull()
-            if (date == null || rawAmount == null || rawAmount == 0.0) {
+            if (date == null || rawAmount == null || !rawAmount.isFinite() || rawAmount == 0.0) {
                 skipped++
                 return@mapNotNull null
             }
@@ -1207,23 +1363,11 @@ object DimeAnalytics {
                 date = date,
                 type = type,
                 categoryName = cells.getOrNull(catCol)?.removePrefix("'")?.ifBlank { null } ?: "Imported",
-                amount = abs(rawAmount),
+                amount = roundToCents(abs(rawAmount)),
                 note = cells.getOrNull(noteCol)?.removePrefix("'").orEmpty()
             )
         }
-        return CsvImportResult(rows, skipped)
-    }
-
-    fun formatTime12Hour(hour: Int, minute: Int): String {
-        val safeH = hour.coerceIn(0, 23)
-        val safeM = minute.coerceIn(0, 59)
-        val period = if (safeH < 12) "AM" else "PM"
-        val displayHour = when {
-            safeH == 0 -> 12
-            safeH > 12 -> safeH - 12
-            else -> safeH
-        }
-        return "%d:%02d %s".format(Locale.US, displayHour, safeM, period)
+        return CsvImportResult(parsed, skipped)
     }
 
     /**

@@ -14,19 +14,27 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Full-fidelity JSON backup (format v1). Contains every table plus display settings.
+ * Full-fidelity JSON backup. Contains every table plus display settings.
  * Security settings (PIN, biometric) are intentionally NOT included.
+ *
+ * Format 2 adds transfers between accounts. Older versions of the app refuse it rather than restore balances
+ * without the transfers that lead to them; format 1 backups still restore here.
  */
 object BackupCodec {
     private const val FORMAT = "barya-backup"
-    private const val VERSION = 1
+    private const val VERSION = 2
 
+    /** [accounts], [goals] and [transfers] are null when a backup has none of them (made before they existed). */
     data class Snapshot(
         val categories: List<Category>,
         val transactions: List<Transaction>,
         val budgets: List<Budget>,
         val debts: List<Debt>,
-        val settings: AppSettings?
+        val settings: AppSettings?,
+        val accounts: List<Account>? = null,
+        val goals: List<Goal>? = null,
+        val transfers: List<Transfer>? = null,
+        val goalMoves: List<GoalMove>? = null
     )
 
     fun encode(snapshot: Snapshot, exportedAtMillis: Long = System.currentTimeMillis()): String {
@@ -49,7 +57,7 @@ object BackupCodec {
                         .put("categoryId", t.categoryId).put("type", t.type.name)
                         .put("date", t.dateEpochDay).put("createdAt", t.createdAtMillis)
                         .put("repeat", t.repeatCycle.name)
-                        .putOpt("templateId", t.templateId)
+                        .putOpt("templateId", t.templateId).putOpt("accountId", t.accountId)
                         .putOpt("lastGenerated", t.lastGeneratedEpochDay))
                 }
             })
@@ -58,7 +66,8 @@ object BackupCodec {
                     put(JSONObject()
                         .put("id", b.id).putOpt("categoryId", b.categoryId)
                         .put("limit", b.limitAmount).put("period", b.period.name)
-                        .put("anchor", b.cycleAnchor.name).putOpt("cycleDay", b.cycleDay))
+                        .put("anchor", b.cycleAnchor.name).putOpt("cycleDay", b.cycleDay)
+                        .putOpt("customStart", b.customStartEpochDay).put("source", b.sourceKey))
                 }
             })
             .put("debts", JSONArray().apply {
@@ -68,15 +77,40 @@ object BackupCodec {
                         .put("emoji", d.emoji).put("colorHex", d.colorHex)
                         .put("total", d.totalAmount).put("paid", d.paidAmount)
                         .put("direction", d.direction.name).put("created", d.createdEpochDay)
-                        .putOpt("due", d.dueEpochDay).put("settled", d.isSettled))
+                        .putOpt("due", d.dueEpochDay).put("settled", d.isSettled)
+                        .putOpt("paidBeforeSettle", d.paidBeforeSettle))
                 }
             })
+        snapshot.accounts?.let { list ->
+            root.put("accounts", JSONArray().apply { list.forEach { put(AccountsAndGoalsJson.toJson(it)) } })
+        }
+        snapshot.goals?.let { list ->
+            root.put("goals", JSONArray().apply { list.forEach { put(AccountsAndGoalsJson.toJson(it)) } })
+        }
+        snapshot.transfers?.let { list ->
+            root.put("transfers", JSONArray().apply {
+                list.forEach { t ->
+                    put(JSONObject()
+                        .put("id", t.id).put("from", t.fromAccountId).put("to", t.toAccountId)
+                        .put("amount", t.amount).put("date", t.dateEpochDay).put("createdAt", t.createdAtMillis))
+                }
+            })
+        }
+        snapshot.goalMoves?.let { list ->
+            root.put("goalMoves", JSONArray().apply {
+                list.forEach { m ->
+                    put(JSONObject()
+                        .put("id", m.id).put("goal", m.goalId).putOpt("account", m.accountId)
+                        .put("amount", m.amount).put("date", m.dateEpochDay).put("createdAt", m.createdAtMillis))
+                }
+            })
+        }
         snapshot.settings?.let { s ->
             root.put("settings", JSONObject()
                 .put("currencyCode", s.currencyCode)
                 .put("startWeekOnMonday", s.startWeekOnMonday)
-                .put("showCents", s.showCents)
-                .put("incomeTracking", s.incomeTracking))
+                .put("incomeTracking", s.incomeTracking)
+                .put("incomeAddsToBudget", s.incomeAddsToBudget))
         }
         return root.toString(2)
     }
@@ -91,6 +125,7 @@ object BackupCodec {
 
         fun JSONObject.optLongOrNull(key: String): Long? = if (has(key) && !isNull(key)) getLong(key) else null
         fun JSONObject.optIntOrNull(key: String): Int? = if (has(key) && !isNull(key)) getInt(key) else null
+        fun JSONObject.optDoubleOrNull(key: String): Double? = if (has(key) && !isNull(key)) getDouble(key) else null
         fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 
         return try {
@@ -112,7 +147,8 @@ object BackupCodec {
                     dateEpochDay = o.getLong("date"), createdAtMillis = o.optLong("createdAt"),
                     repeatCycle = runCatching { RepeatCycle.valueOf(o.optString("repeat")) }.getOrDefault(RepeatCycle.NONE),
                     templateId = o.optLongOrNull("templateId"),
-                    lastGeneratedEpochDay = o.optLongOrNull("lastGenerated")
+                    lastGeneratedEpochDay = o.optLongOrNull("lastGenerated"),
+                    accountId = o.optLongOrNull("accountId")
                 )
             }
             val budgets = root.optJSONArray("budgets")?.objects().orEmpty().map { o ->
@@ -123,7 +159,10 @@ object BackupCodec {
                     limitAmount = limit,
                     period = runCatching { BudgetPeriod.valueOf(o.optString("period")) }.getOrDefault(BudgetPeriod.MONTHLY),
                     cycleAnchor = runCatching { BudgetCycleAnchor.valueOf(o.optString("anchor")) }.getOrDefault(BudgetCycleAnchor.STARTS_ON),
-                    cycleDay = o.optIntOrNull("cycleDay")
+                    cycleDay = o.optIntOrNull("cycleDay"),
+                    customStartEpochDay = o.optLongOrNull("customStart"),
+                    source = Budget.sourceOf(o.optString("source")),
+                    sourceAccountId = Budget.sourceAccountOf(o.optString("source"))
                 )
             }
             val debts = root.optJSONArray("debts")?.objects().orEmpty().map { o ->
@@ -136,18 +175,38 @@ object BackupCodec {
                     totalAmount = total, paidAmount = paid,
                     direction = runCatching { DebtDirection.valueOf(o.optString("direction")) }.getOrDefault(DebtDirection.OWED_TO_ME),
                     createdEpochDay = o.getLong("created"), dueEpochDay = o.optLongOrNull("due"),
-                    isSettled = o.optBoolean("settled")
+                    isSettled = o.optBoolean("settled"),
+                    paidBeforeSettle = o.optDoubleOrNull("paidBeforeSettle")?.takeIf { it.isFinite() && it >= 0.0 }
+                )
+            }
+            // Accounts and goals are in backups since 4.0; an item that can't be read is skipped, as it always was.
+            val accounts = root.optJSONArray("accounts")?.let { AccountsAndGoalsJson.objects(it).mapNotNull(AccountsAndGoalsJson::account) }
+            val goals = root.optJSONArray("goals")?.let { AccountsAndGoalsJson.objects(it).mapNotNull(AccountsAndGoalsJson::goal) }
+            val transfers = root.optJSONArray("transfers")?.objects()?.map { o ->
+                val amount = o.getDouble("amount")
+                require(amount.isFinite() && amount > 0.0) { "Invalid transfer amount in backup" }
+                Transfer(
+                    id = o.getLong("id"), fromAccountId = o.getLong("from"), toAccountId = o.getLong("to"),
+                    amount = amount, dateEpochDay = o.getLong("date"), createdAtMillis = o.optLong("createdAt")
+                )
+            }
+            val goalMoves = root.optJSONArray("goalMoves")?.objects()?.map { o ->
+                val amount = o.getDouble("amount")
+                require(amount.isFinite()) { "Invalid goal amount in backup" }
+                GoalMove(
+                    id = o.getLong("id"), goalId = o.getLong("goal"), accountId = o.optLongOrNull("account"),
+                    amount = amount, dateEpochDay = o.getLong("date"), createdAtMillis = o.optLong("createdAt")
                 )
             }
             val settings = root.optJSONObject("settings")?.let { s ->
                 AppSettings(
                     currencyCode = s.optString("currencyCode", "PHP"),
-                    startWeekOnMonday = s.optBoolean("startWeekOnMonday", true),
-                    showCents = s.optBoolean("showCents", true),
-                    incomeTracking = s.optBoolean("incomeTracking", true)
+                    startWeekOnMonday = s.optBoolean("startWeekOnMonday", false),
+                    incomeTracking = s.optBoolean("incomeTracking", true),
+                    incomeAddsToBudget = s.optBoolean("incomeAddsToBudget", false)
                 )
             }
-            Snapshot(categories, transactions, budgets, debts, settings)
+            Snapshot(categories, transactions, budgets, debts, settings, accounts, goals, transfers, goalMoves)
         } catch (e: IllegalArgumentException) {
             throw e
         } catch (_: Exception) {
