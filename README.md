@@ -1,9 +1,6 @@
 <div align="center">
 
-<h1>
-  <img src="https://raw.githubusercontent.com/mjmedina-dev/barya/assets/barya-logo.png" alt="Barya logo" width="42" height="42" align="center" />
-  &nbsp;Barya
-</h1>
+<h1><img src="https://raw.githubusercontent.com/mjmedina-dev/barya/assets/barya-logo.png" alt="Barya logo" width="36" height="36" align="top" /> Barya</h1>
 
 ### Know your money, down to the last coin.
 
