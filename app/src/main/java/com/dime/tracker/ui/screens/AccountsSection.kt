@@ -41,6 +41,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.dime.tracker.R
 import com.dime.tracker.data.Account
 import com.dime.tracker.data.AccountType
@@ -138,7 +139,9 @@ internal fun AccountsCard(accounts: List<Account>, settings: AppSettings, onOpen
                             style = appFont(15, FontWeight.SemiBold),
                             color = if (a.balance < 0) colors.alertRed else colors.primaryText,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            // Enlarged text shrinks to fit rather than hiding part of the balance.
+                            autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 15.sp, stepSize = 0.5.sp)
                         )
                     }
                 }

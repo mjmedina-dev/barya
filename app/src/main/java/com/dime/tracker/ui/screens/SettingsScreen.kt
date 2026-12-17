@@ -1319,15 +1319,18 @@ private fun DimeSettingsRow(
             color = BaryaTheme.colors.primaryText,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
+            modifier = if (trailingValue == null) Modifier.weight(1f) else Modifier
         )
         if (trailingValue != null) {
             Text(
                 text = trailingValue,
+                // The title keeps its room; a long value is the one cut short.
+                overflow = TextOverflow.Ellipsis,
                 style = appFont(17),
                 color = BaryaTheme.colors.darkIcon.copy(alpha = 0.6f),
                 maxLines = 1,
-                modifier = Modifier.offset(x = 5.dp)
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                modifier = Modifier.weight(1f).offset(x = 5.dp)
             )
         }
         Icon(

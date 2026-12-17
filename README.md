@@ -42,7 +42,7 @@ Most finance apps either lock basic features behind a monthly subscription, bomb
 ## Download
 
 1. Go to the [**Latest Release**](https://github.com/mjmedina-dev/barya/releases/latest).
-2. Download `Barya-v25.21.11.9.apk` (~2.5 MB).
+2. Download `Barya-v25.21.11.10.apk` (~2.5 MB).
 3. Open the file on your Android phone (Android 8.0+) to install.
 
 ---

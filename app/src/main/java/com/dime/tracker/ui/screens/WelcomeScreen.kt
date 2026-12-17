@@ -294,33 +294,38 @@ private fun WelcomePage(onStart: () -> Unit) {
             .padding(WindowInsets.systemBars.asPaddingValues())
             .padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 16.dp),
     ) {
-        Spacer(Modifier.weight(1f))
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            BaryaIcon(92.dp)
-            Text("Barya", style = appFont(34, FontWeight.SemiBold), color = colors.primaryText, modifier = Modifier.padding(top = 24.dp))
-            val ctx = androidx.compose.ui.platform.LocalContext.current
-            val info = androidx.compose.runtime.remember { ctx.packageManager.getPackageInfo(ctx.packageName, 0) }
-            Text("Version ${info.versionName}", style = appFont(17, FontWeight.Medium), color = colors.subtitleText, modifier = Modifier.padding(top = 4.dp))
-        }
+        // Centred; scrolls on a screen too short for it, so the button stays in view.
         Column(
-            verticalArrangement = Arrangement.spacedBy(24.dp),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 230.dp).padding(horizontal = 5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(44.dp, Alignment.CenterVertically),
+            modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
         ) {
-            Features.forEachIndexed { index, feature ->
-                AnimatedVisibility(index < shown, enter = fadeIn(tween(400)) + slideInHorizontally(tween(400)) { -it }) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(48.dp).clearGlass(RoundedCornerShape(14.dp), colors.primaryBackground)) {
-                            Icon(painterResource(feature.icon), null, tint = colors.primaryText)
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(feature.header, style = appFont(20, FontWeight.SemiBold), color = colors.primaryText)
-                            Text(feature.subtitle, style = appFont(17), color = colors.subtitleText)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                BaryaIcon(92.dp)
+                Text("Barya", style = appFont(34, FontWeight.SemiBold), color = colors.primaryText, modifier = Modifier.padding(top = 24.dp))
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                val info = androidx.compose.runtime.remember { ctx.packageManager.getPackageInfo(ctx.packageName, 0) }
+                Text("Version ${info.versionName}", style = appFont(17, FontWeight.Medium), color = colors.subtitleText, modifier = Modifier.padding(top = 4.dp))
+            }
+            Column(
+                verticalArrangement = Arrangement.spacedBy(24.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 230.dp).padding(horizontal = 5.dp),
+            ) {
+                Features.forEachIndexed { index, feature ->
+                    AnimatedVisibility(index < shown, enter = fadeIn(tween(400)) + slideInHorizontally(tween(400)) { -it }) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(48.dp).clearGlass(RoundedCornerShape(14.dp), colors.primaryBackground)) {
+                                Icon(painterResource(feature.icon), null, tint = colors.primaryText)
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(feature.header, style = appFont(20, FontWeight.SemiBold), color = colors.primaryText)
+                                Text(feature.subtitle, style = appFont(17), color = colors.subtitleText)
+                            }
                         }
                     }
                 }
             }
         }
-        Spacer(Modifier.weight(1f))
         WhiteButton("Get Started", onClick = onStart)
     }
 }
