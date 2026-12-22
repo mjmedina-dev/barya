@@ -34,15 +34,16 @@ Most finance apps either lock basic features behind a monthly subscription, bomb
 - **Know what's safe to spend today** — Set weekly or monthly budgets on your own payday cycle and see your exact **daily safe-to-spend** amount update automatically.
 - **See where your money actually goes** — Clean category breakdowns and visual spending trends across days, weeks, months, or years.
 - **Never forget who owes you** — Built-in two-way debt tracker for **They Owe Me** and **I Owe**, complete with partial payments, due dates, and one-tap settle.
-- **Make it yours** — Switch between Light, OLED Dark, and Pink themes, customize categories with emojis and colors, pick from 8 currencies (`₱`, `$`, `€`, `£`, `¥`, `S$`, `A$`, `₩`), and add home-screen widgets for quick logging.
-- **Private by design** — No account required. No ads. No trackers. **Zero internet permission.** Protect your ledger with a 4-digit PIN lock, and back up or export your data to CSV anytime.
+- **Track money you manage for others** — Mark an account as *Managed* (class funds, rent collections, family money) to keep it apart from your own totals, budgets and Net Worth. Borrow from it and Barya records what you owe it back.
+- **Make it yours** — Switch between Light, OLED Dark, Pink and Coastal themes, customize categories with emojis and colors, pick from 8 currencies (`₱`, `$`, `€`, `£`, `¥`, `S$`, `A$`, `₩`), and add home-screen widgets for quick logging.
+- **Private by design** — No account required. No ads. No trackers. **Zero internet permission.** Protect your ledger with a 4-digit PIN lock (with fingerprint or face unlock), and back up or export your data to CSV anytime.
 
 ---
 
 ## Download
 
 1. Go to the [**Latest Release**](https://github.com/mjmedina-dev/barya/releases/latest).
-2. Download `Barya-v25.21.11.10.apk` (~2.5 MB).
+2. Download `Barya-v25.21.11.11.apk` (~2.5 MB).
 3. Open the file on your Android phone (Android 8.0+) to install.
 
 ---

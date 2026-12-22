@@ -17,6 +17,10 @@ import com.dime.tracker.model.BudgetStatus
 import com.dime.tracker.model.Category
 import com.dime.tracker.model.Debt
 import com.dime.tracker.model.DebtDirection
+import com.dime.tracker.model.DebtLedger
+import com.dime.tracker.model.DebtPart
+import com.dime.tracker.model.Ledger
+import com.dime.tracker.model.LedgerChange
 import com.dime.tracker.model.DebtSummary
 import com.dime.tracker.model.DimeAnalytics
 import com.dime.tracker.model.LogSummaryMode
@@ -60,6 +64,9 @@ data class BaryaUiState(
     val today: LocalDate = LocalDate.now()
 )
 
+/** How a debt's money first moved: the account, whether it was an expense paid there, or the managed account it left. */
+data class DebtOrigin(val accountId: Long?, val spent: Boolean, val transferFrom: Long?)
+
 class DimeViewModel @JvmOverloads constructor(
     application: Application,
     private val repository: BaryaRepository = OfflineFirstBaryaRepository(application)
@@ -94,12 +101,28 @@ class DimeViewModel @JvmOverloads constructor(
         }
     }
 
+    /**
+     * Accounts with their balance as it stands: what they started with, plus income into them, minus spending
+     * out of them, plus and minus transfers. The database keeps the starting balance.
+     */
+    val accounts: StateFlow<List<Account>> =
+        // Today is an input too, so entries dated ahead count once their day comes.
+        combine(repository.accounts, repository.transactions, repository.transfers, _today) { list, txs, transfers, day ->
+            val flows = DimeAnalytics.accountNetFlows(txs, day, transfers)
+            list.map { it.copy(balance = it.balance + (flows[it.id] ?: 0.0)) }
+        }
+            // Computed in place (one cheap pass), so the list is there from the first frame, e.g. for the
+            // quick-add sheet opened straight from the tile.
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     val uiState: StateFlow<BaryaUiState> = combine(
         combine(repository.categories, repository.transactions, repository.budgets) { c, t, b -> Triple(c, t, b) },
         combine(repository.debts, _today) { d, day -> d to day },
         repository.settings,
-        _selectedPeriod
-    ) { (categories, transactions, budgets), (debts, today), settings, period ->
+        _selectedPeriod,
+        // Hiding or showing an account changes what budgets count, so the accounts are an input too.
+        repository.accounts
+    ) { (categories, transactions, budgets), (debts, today), settings, period, _ ->
         val catMap = categories.associateBy { it.id }
         val txMap = transactions.associateBy { it.id }
 
@@ -149,16 +172,58 @@ class DimeViewModel @JvmOverloads constructor(
         repository.updateSettings { it.copy(logSummaryMode = mode) }
     }
 
+    private fun ledger() = Ledger(
+        repository.debts.value, repository.transactions.value, repository.transfers.value,
+        repository.categories.value, repository.accounts.value
+    )
+
+    private fun newPair(): Long = kotlin.random.Random.nextLong(1L, Long.MAX_VALUE)
+
+    /** Saves an entry; one linked to a debt takes the debt, and a payment's other side, along. */
     fun saveTransaction(tx: Transaction) {
-        repository.saveTransaction(tx)
+        val ledger = ledger()
+        if (tx.id != 0L && ledger.transactions.firstOrNull { it.id == tx.id }?.debtId != null) {
+            repository.applyLedger(DebtLedger.editEntry(ledger, tx, newPair()))
+        } else repository.saveTransaction(tx)
+    }
+
+    /**
+     * Saves a new expense on a managed account and adds what it took as owed back to that account, under I Owe,
+     * with the entry's details: its amount, its note (or category), and its day.
+     */
+    fun saveTransactionAsDebt(tx: Transaction, held: Account) {
+        val category = repository.categories.value.firstOrNull { it.id == tx.categoryId }?.name
+        repository.applyLedger(
+            LedgerChange(
+                debts = listOf(
+                    Debt(
+                        personName = held.name,
+                        note = tx.note.ifBlank { category ?: "" },
+                        emoji = held.type.emoji,
+                        totalAmount = DimeAnalytics.roundToCents(tx.amount),
+                        direction = DebtDirection.I_OWE,
+                        createdEpochDay = tx.dateEpochDay,
+                        managedAccountId = held.id
+                    )
+                ),
+                transactions = listOf(tx.copy(debtId = LedgerChange.NEW_DEBT, debtPart = DebtPart.ORIGIN))
+            )
+        )
     }
 
     /** Stops a series; [root] is the entry it repeats from. What it already logged stays. */
-    fun stopRepeating(root: Transaction) = repository.saveTransaction(root.copy(repeatCycle = RepeatCycle.NONE))
+    fun stopRepeating(root: Transaction) = saveTransaction(root.copy(repeatCycle = RepeatCycle.NONE))
 
-    fun deleteTransaction(txId: Long) {
-        repository.deleteTransaction(txId)
+    /** Deletes an entry with what is linked to it; the result, given to [undo], brings it all back. */
+    fun deleteTransaction(txId: Long): LedgerChange? {
+        val ledger = ledger()
+        val tx = ledger.transactions.firstOrNull { it.id == txId } ?: return null
+        val change = DebtLedger.deleteEntry(ledger, tx)
+        repository.applyLedger(change)
+        return DebtLedger.undo(ledger, change)
     }
+
+    fun undo(change: LedgerChange) = repository.applyLedger(change)
 
     fun addCategory(category: Category, onCreated: ((Long) -> Unit)? = null) {
         repository.addCategory(category, onCreated)
@@ -183,26 +248,13 @@ class DimeViewModel @JvmOverloads constructor(
     /** Money moved between accounts, newest first. */
     val transfers: StateFlow<List<Transfer>> = repository.transfers
 
-    /**
-     * Accounts with their balance as it stands: what they started with, plus income into them, minus spending
-     * out of them, plus and minus transfers. The database keeps the starting balance.
-     */
-    val accounts: StateFlow<List<Account>> =
-        // Today is an input too, so entries dated ahead count once their day comes.
-        combine(repository.accounts, repository.transactions, repository.transfers, _today) { list, txs, transfers, day ->
-            val flows = DimeAnalytics.accountNetFlows(txs, day, transfers)
-            list.map { it.copy(balance = it.balance + (flows[it.id] ?: 0.0)) }
-        }
-            // Computed in place (one cheap pass), so the list is there from the first frame, e.g. for the
-            // quick-add sheet opened straight from the tile.
-            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /** Saved as shown (the balance now); stored as the starting balance that leads to it, in whole cents. */
     fun saveAccount(account: Account) = repository.saveAccount(account, _today.value)
 
     /** The first launch's setup, in one step: the accounts, then an overall budget drawing on them (on the one, if there's only one). */
-    fun saveStartingSetup(budget: Budget, accounts: List<Account>) =
-        repository.saveStartingSetup(accounts, budget.takeIf { it.limitAmount > 0.0 })
+    fun saveStartingSetup(budget: Budget, accounts: List<Account>, replacing: List<Long>, onSaved: (List<Long>) -> Unit) =
+        repository.saveStartingSetup(accounts, budget.takeIf { it.limitAmount > 0.0 }, replacing, onSaved)
 
     fun deleteAccount(id: Long) = repository.deleteAccount(id)
 
@@ -211,7 +263,11 @@ class DimeViewModel @JvmOverloads constructor(
         repository.moveMoney(fromAccountId, toAccountId, amount, _today.value, onMoved)
 
     /** Undoes a transfer: the money goes back. */
-    fun deleteTransfer(transferId: Long) = repository.deleteTransfer(transferId)
+    fun deleteTransfer(transferId: Long) {
+        val ledger = ledger()
+        val transfer = ledger.transfers.firstOrNull { it.id == transferId } ?: return
+        repository.applyLedger(DebtLedger.deleteTransfer(ledger, transfer))
+    }
 
     fun restoreTransfer(transfer: Transfer) = repository.restoreTransfer(transfer)
 
@@ -223,102 +279,133 @@ class DimeViewModel @JvmOverloads constructor(
         repository.deleteBudget(budgetId)
     }
 
-    fun saveDebt(debt: Debt, alsoLogTransaction: Boolean = false, accountId: Long? = null) {
-        val previous = if (debt.id != 0L) repository.debts.value.firstOrNull { it.id == debt.id } else null
-        repository.saveDebt(debt)
-        // Only what is still owed changed hands as a loan: anything already paid back came back too.
-        val outstanding = DimeAnalytics.roundToCents((debt.totalAmount - debt.paidAmount).coerceAtLeast(0.0))
-        if (alsoLogTransaction && debt.id == 0L && !debt.isSettled && outstanding > 0.005) {
-            // Lending money out is cash leaving (Expense); borrowing money is cash received (Income)
-            val txType = if (debt.direction == DebtDirection.OWED_TO_ME) {
-                TransactionType.EXPENSE
-            } else {
-                TransactionType.INCOME
-            }
-            val defaultCatId = debtCategoryId(txType) ?: return
-            val labelPrefix = if (debt.direction == DebtDirection.OWED_TO_ME) "Lent to" else "Borrowed from"
-            val noteSuffix = if (debt.note.isNotBlank()) " (${debt.note})" else ""
-            repository.saveTransaction(
-                Transaction(
-                    amount = outstanding,
-                    note = "$labelPrefix ${debt.personName}$noteSuffix",
-                    categoryId = defaultCatId,
-                    type = txType,
-                    dateEpochDay = debt.createdEpochDay,
-                    accountId = accountId
-                )
+    /**
+     * Takes [amount] out of a held account into one of the user's own: a transfer, so neither is counted as
+     * spending or income, and an I Owe debt to that account so it's paid back.
+     */
+    fun borrowFromAccount(held: Account, amount: Double, intoAccountId: Long, note: String) {
+        val value = DimeAnalytics.roundToCents(amount)
+        if (value <= 0.0 || intoAccountId == held.id) return
+        repository.applyLedger(
+            DebtLedger.borrow(
+                ledger(),
+                Debt(
+                    personName = held.name, note = note.trim(), emoji = held.type.emoji, totalAmount = value,
+                    direction = DebtDirection.I_OWE, createdEpochDay = _today.value.toEpochDay(), managedAccountId = held.id
+                ),
+                intoAccountId, deduct = true
             )
-        } else if (alsoLogTransaction && debt.id != 0L && previous != null) {
-            val paidDelta = DimeAnalytics.roundToCents(debt.paidAmount - previous.paidAmount)
-            if (kotlin.math.abs(paidDelta) > 0.005) {
-                val increasing = paidDelta > 0.0
-                val txType = when {
-                    debt.direction == DebtDirection.OWED_TO_ME && increasing -> TransactionType.INCOME
-                    debt.direction == DebtDirection.OWED_TO_ME && !increasing -> TransactionType.EXPENSE
-                    increasing -> TransactionType.EXPENSE
-                    else -> TransactionType.INCOME
-                }
-                val defaultCatId = debtCategoryId(txType) ?: return
-                val noteText = when {
-                    increasing && debt.direction == DebtDirection.OWED_TO_ME -> "Paid back by ${debt.personName}"
-                    increasing -> "Debt payment to ${debt.personName}"
-                    else -> "Debt adjustment (${debt.personName})"
-                }
-                repository.saveTransaction(
-                    Transaction(
-                        amount = kotlin.math.abs(paidDelta),
-                        note = noteText,
-                        categoryId = defaultCatId,
-                        type = txType,
-                        dateEpochDay = LocalDate.now().toEpochDay(),
-                        accountId = accountId
-                    )
-                )
-            }
-        }
+        )
     }
 
-    fun recordDebtPayment(debt: Debt, paymentAmount: Double, alsoLogTransaction: Boolean, accountId: Long? = null) {
+    /**
+     * Saves a debt. [managedSide] is for one owed to a managed account when [accountId] is null: whether that account
+     * still gives out what is borrowed, or gets back what is paid.
+     */
+    fun saveDebt(debt: Debt, alsoLogTransaction: Boolean = false, accountId: Long? = null, managedSide: Boolean = false) {
+        if (debt.id == 0L) return addDebt(debt, accountId, alsoLogTransaction, managedSide)
+        val ledger = ledger()
+        val previous = ledger.debt(debt.id)
+        val paidDelta = DimeAnalytics.roundToCents(debt.paidAmount - (previous?.paidAmount ?: debt.paidAmount))
+        val entries = if ((alsoLogTransaction || managedSide) && kotlin.math.abs(paidDelta) > 0.005) {
+            val repaying = paidDelta > 0.0
+            val type = if ((debt.direction == DebtDirection.OWED_TO_ME) == repaying) TransactionType.INCOME else TransactionType.EXPENSE
+            paymentEntries(ledger, debt, kotlin.math.abs(paidDelta), type, if (repaying) paymentNote(debt) else "Debt adjustment (${debt.personName})", accountId, managedSide)
+        } else emptyList()
+        repository.applyLedger(LedgerChange(debts = listOf(debt), transactions = entries))
+    }
+
+    private fun addDebt(debt: Debt, accountId: Long?, log: Boolean, deduct: Boolean) {
+        // Owed to a managed account, picked or typed by its name: linked to it, so repayments return there.
+        val managed = managedAccountFor(debt)
+        if (managed != null) return repository.applyLedger(
+            DebtLedger.borrow(ledger(), debt.copy(personName = managed.name, managedAccountId = managed.id), accountId, deduct)
+        )
+        // Only what is still owed changed hands as a loan: anything already paid back came back too.
+        val outstanding = DimeAnalytics.roundToCents((debt.totalAmount - debt.paidAmount).coerceAtLeast(0.0))
+        val logged = log && !debt.isSettled && outstanding > 0.005
+        repository.applyLedger(
+            LedgerChange(debts = listOf(debt), transactions = listOfNotNull(if (logged) loanEntry(debt, outstanding, accountId, LedgerChange.NEW_DEBT) else null))
+        )
+    }
+
+    private fun managedAccountFor(debt: Debt): Account? {
+        if (debt.direction != DebtDirection.I_OWE) return null
+        val managed = repository.accounts.value.filter { it.isHeld }
+        return managed.firstOrNull { it.id == debt.managedAccountId }
+            ?: managed.firstOrNull { it.name.equals(debt.personName.trim(), ignoreCase = true) }
+    }
+
+    /** Lending money out is cash leaving (Expense); borrowing money is cash received (Income). */
+    private fun loanEntry(debt: Debt, amount: Double, accountId: Long?, debtId: Long): Transaction? {
+        val lent = debt.direction == DebtDirection.OWED_TO_ME
+        val type = if (lent) TransactionType.EXPENSE else TransactionType.INCOME
+        val suffix = if (debt.note.isNotBlank()) " (${debt.note})" else ""
+        return Transaction(
+            amount = DimeAnalytics.roundToCents(amount), note = "${if (lent) "Lent to" else "Borrowed from"} ${debt.personName}$suffix",
+            categoryId = ledger().loanCategoryId(type) ?: return null, type = type, dateEpochDay = debt.createdEpochDay,
+            accountId = accountId, debtId = debtId, debtPart = DebtPart.ORIGIN
+        )
+    }
+
+    private fun paymentNote(debt: Debt) =
+        if (debt.direction == DebtDirection.OWED_TO_ME) "Paid back by ${debt.personName}" else "Debt payment to ${debt.personName}"
+
+    /** A payment's entry, and its other side when the debt is owed to a managed account. */
+    private fun paymentEntries(ledger: Ledger, debt: Debt, amount: Double, type: TransactionType, note: String, accountId: Long?, returned: Boolean): List<Transaction> {
+        val payment = Transaction(
+            amount = amount, note = note, categoryId = ledger.loanCategoryId(type) ?: return emptyList(), type = type,
+            dateEpochDay = LocalDate.now().toEpochDay(), accountId = accountId
+        )
+        return DebtLedger.paymentEntries(ledger, debt, payment, newPair(), returned)
+    }
+
+    /** [returned]: with no account logged, whether the managed account the debt is owed to still gets the money back. */
+    fun recordDebtPayment(debt: Debt, paymentAmount: Double, alsoLogTransaction: Boolean, accountId: Long? = null, returned: Boolean = false) {
         // Never more than is still owed, and nothing at all on a settled debt (no zero-amount logs).
         val applied = DimeAnalytics.roundToCents(paymentAmount.coerceAtMost(debt.remainingAmount))
         if (applied <= 0.005) return
         val updated = DimeAnalytics.applyDebtPayment(debt, applied)
-        repository.saveDebt(updated)
+        // Receiving repayment from someone = Income; paying back your own debt = Expense
+        val type = if (debt.direction == DebtDirection.OWED_TO_ME) TransactionType.INCOME else TransactionType.EXPENSE
+        val entries = if (alsoLogTransaction || returned) paymentEntries(ledger(), debt, applied, type, paymentNote(debt), accountId, returned) else emptyList()
+        repository.applyLedger(LedgerChange(debts = listOf(updated), transactions = entries))
+    }
 
-        if (alsoLogTransaction) {
-            // Receiving repayment from someone = Income; paying back your own debt = Expense
-            val txType = if (debt.direction == DebtDirection.OWED_TO_ME) {
-                TransactionType.INCOME
-            } else {
-                TransactionType.EXPENSE
+    /** How a debt's money first moved: see [DebtOrigin]. Null when it wasn't logged. */
+    fun debtOrigin(debt: Debt): DebtOrigin? {
+        val ledger = ledger()
+        ledger.entriesOf(debt.id).firstOrNull { it.debtPart == DebtPart.ORIGIN }?.let {
+            // Taken out of the managed account without saying where it went.
+            if (debt.direction == DebtDirection.I_OWE && ledger.isLoan(it) && it.type == TransactionType.EXPENSE) {
+                return DebtOrigin(null, spent = false, transferFrom = it.accountId)
             }
-            val defaultCatId = debtCategoryId(txType) ?: return
-            val actionText = if (debt.direction == DebtDirection.OWED_TO_ME) {
-                "Paid back by ${debt.personName}"
-            } else {
-                "Debt payment to ${debt.personName}"
-            }
-            repository.saveTransaction(
-                Transaction(
-                    amount = applied,
-                    note = actionText,
-                    categoryId = defaultCatId,
-                    type = txType,
-                    dateEpochDay = LocalDate.now().toEpochDay(),
-                    accountId = accountId
-                )
-            )
+            return DebtOrigin(it.accountId, spent = !ledger.isLoan(it), transferFrom = null)
         }
+        return ledger.transfersOf(debt.id).firstOrNull()?.let { DebtOrigin(it.toAccountId, spent = false, transferFrom = it.fromAccountId) }
     }
 
-    /** Loan transfers go to the built-in "Debts & Loans" category, not the first category. */
-    private fun debtCategoryId(type: TransactionType): Long? {
-        val cats = repository.categories.value.filter { it.type == type }
-        return (cats.firstOrNull { it.systemKey == Category.SYSTEM_KEY_DEBT } ?: cats.firstOrNull())?.id
-    }
-
-    fun restoreTransaction(tx: Transaction) {
-        repository.restoreTransaction(tx)
+    /**
+     * Changes the account a debt's money came from or went into, after it was recorded: its entry or transfer moves to
+     * [accountId]. A debt never logged to an account is logged to it now. Money borrowed from a managed account and
+     * logged to none still leaves that account when [deduct].
+     */
+    fun setDebtAccount(debt: Debt, accountId: Long?, deduct: Boolean) {
+        val now = ledger()
+        // [debt] may carry edits that are still being saved.
+        val ledger = now.copy(debts = now.debts.map { if (it.id == debt.id) debt else it })
+        val entry = ledger.entriesOf(debt.id).firstOrNull { it.debtPart == DebtPart.ORIGIN }
+        val transfer = ledger.transfersOf(debt.id).firstOrNull()
+        when {
+            (entry == null || ledger.isLoan(entry)) && ledger.accounts.any { it.id == debt.managedAccountId } ->
+                repository.applyLedger(DebtLedger.setBorrowed(ledger, debt, accountId, deduct))
+            entry != null -> repository.applyLedger(DebtLedger.editEntry(ledger, entry.copy(accountId = accountId), newPair()))
+            accountId == null -> {}
+            transfer != null -> if (accountId != transfer.fromAccountId) {
+                repository.applyLedger(LedgerChange(transfers = listOf(transfer.copy(toAccountId = accountId))))
+            }
+            else -> repository.applyLedger(LedgerChange(transactions = listOfNotNull(loanEntry(debt, debt.totalAmount, accountId, debt.id))))
+        }
     }
 
     private val _snackbarMessages = Channel<String>(Channel.BUFFERED)
@@ -421,56 +508,14 @@ class DimeViewModel @JvmOverloads constructor(
      * payment's logged entry, if it was logged, is removed. Earlier partial payments (and their entries) stay.
      */
     fun reopenDebt(debt: Debt) {
-        val type = if (debt.direction == DebtDirection.OWED_TO_ME) TransactionType.INCOME else TransactionType.EXPENSE
-        val note = if (debt.direction == DebtDirection.OWED_TO_ME) "Paid back by ${debt.personName}" else "Debt payment to ${debt.personName}"
-        val categoryId = debtCategoryId(type)
-        // Known exactly when the debt kept what was paid before it was settled; for a debt settled before that
-        // was kept, the last logged payment is taken to be the one that settled it.
-        val settlingPayment = debt.paidBeforeSettle?.let { DimeAnalytics.roundToCents(debt.paidAmount - it) }
-        val logged = repository.transactions.value
-            .filter {
-                it.type == type && it.categoryId == categoryId && it.note == note && it.dateEpochDay >= debt.createdEpochDay &&
-                    if (settlingPayment != null) kotlin.math.abs(it.amount - settlingPayment) <= 0.005
-                    else it.amount <= debt.paidAmount + 0.005
-            }
-            .maxWithOrNull(compareBy<Transaction>({ it.dateEpochDay }, { it.createdAtMillis }))
-        if (logged != null) repository.deleteTransaction(logged.id)
-        repository.saveDebt(
-            debt.copy(
-                paidAmount = DimeAnalytics.reopenedPaidAmount(debt, logged?.amount),
-                isSettled = false,
-                paidBeforeSettle = null
-            )
-        )
+        repository.applyLedger(DebtLedger.reopen(ledger(), debt))
     }
 
+    /** Deletes a debt; [removeLinkedTransactions] also undoes its loan entry or transfer, and its payments. */
     fun deleteDebt(debtId: Long, removeLinkedTransactions: Boolean = false) {
-        if (removeLinkedTransactions) {
-            val debt = repository.debts.value.firstOrNull { it.id == debtId }
-            if (debt != null) {
-                val debtCatIds = repository.categories.value
-                    .filter { it.systemKey == Category.SYSTEM_KEY_DEBT }
-                    .map { it.id }
-                    .toSet()
-                val noteSuffix = if (debt.note.isNotBlank()) " (${debt.note})" else ""
-                val initialNote = (if (debt.direction == DebtDirection.OWED_TO_ME) "Lent to" else "Borrowed from") +
-                    " ${debt.personName}$noteSuffix"
-                val payNote = if (debt.direction == DebtDirection.OWED_TO_ME) {
-                    "Paid back by ${debt.personName}"
-                } else {
-                    "Debt payment to ${debt.personName}"
-                }
-                val adjNote = "Debt adjustment (${debt.personName})"
-                repository.transactions.value
-                    .filter {
-                        it.categoryId in debtCatIds &&
-                            it.dateEpochDay >= debt.createdEpochDay &&
-                            (it.note == initialNote || it.note == payNote || it.note == adjNote)
-                    }
-                    .forEach { repository.deleteTransaction(it.id) }
-            }
-        }
-        repository.deleteDebt(debtId)
+        val ledger = ledger()
+        val debt = ledger.debt(debtId) ?: return
+        repository.applyLedger(DebtLedger.deleteDebt(ledger, debt, removeLinkedTransactions))
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
@@ -485,12 +530,52 @@ class DimeViewModel @JvmOverloads constructor(
      * Test copy only: adds four months of sample entries, with accounts, budgets, debts and goals,
      * to what's already there. Does nothing once they're in. Started by launching with `--ez seed true`.
      */
-    fun loadSampleData() {
+    /**
+     * Test copy only: a managed account, "Class Fund", left out of the total and budgets. Three sections
+     * paid into it over three months, two payments went out, and ₱3,000 was borrowed into Sample Wallet as a debt.
+     */
+    private fun addSampleHeldMoney(db: com.dime.tracker.data.DimeDatabase, bank: Long, wallet: Long, today: LocalDate) {
+        val cats = db.getAllCategories()
+        val heldIn = cats.first { it.systemKey == Category.SYSTEM_KEY_HELD && it.type == TransactionType.INCOME }.id
+        val heldOut = cats.first { it.systemKey == Category.SYSTEM_KEY_HELD && it.type == TransactionType.EXPENSE }.id
+        val held = db.upsertAccount(
+            Account(name = "Class Fund", type = com.dime.tracker.data.AccountType.CASH, balance = 0.0, colorHex = 0xFF158AB1L, isHeld = true, included = false)
+        )
+        val list = mutableListOf<Transaction>()
+        fun at(daysAgo: Long) = today.minusDays(daysAgo).atTime(11, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        fun entry(daysAgo: Long, amount: Double, note: String, type: TransactionType) {
+            list += Transaction(
+                amount = amount, note = note, categoryId = if (type == TransactionType.INCOME) heldIn else heldOut, type = type,
+                dateEpochDay = today.minusDays(daysAgo).toEpochDay(), createdAtMillis = at(daysAgo), accountId = held
+            )
+        }
+        for (monthAgo in listOf(2L, 1L)) {
+            val base = monthAgo * 30
+            entry(base + 3, 6000.0, "Contributions, Section A", TransactionType.INCOME)
+            entry(base + 2, 5500.0, "Contributions, Section B", TransactionType.INCOME)
+            entry(base + 1, 6500.0, "Contributions, Section C", TransactionType.INCOME)
+            entry(base - 3, 18000.0, "Paid to the event organizer", TransactionType.EXPENSE)
+        }
+        entry(4, 6000.0, "Contributions, Section A", TransactionType.INCOME)
+        entry(3, 5500.0, "Contributions, Section B", TransactionType.INCOME)
+        entry(2, 6500.0, "Contributions, Section C", TransactionType.INCOME)
+        entry(1, 1200.0, "Printing and supplies", TransactionType.EXPENSE)
+        db.insertTransactions(list)
+        // Borrowed into the user's own wallet: a transfer, and a debt owed back to the held account.
+        val debtId = db.insertDebt(
+            Debt(personName = "Class Fund", note = "Short on cash", emoji = "💵", totalAmount = 3000.0,
+                direction = DebtDirection.I_OWE, createdEpochDay = today.minusDays(1).toEpochDay(), managedAccountId = held)
+        )
+        db.insertTransfer(Transfer(fromAccountId = held, toAccountId = wallet, amount = 3000.0, dateEpochDay = today.minusDays(1).toEpochDay(), createdAtMillis = at(1) + 1, debtId = debtId))
+    }
+
+    /** Test copy only: wipes what's there and puts the sample back, so it can be loaded again after testing. */
+    fun loadSampleData(days: Int = 120) {
         if (!BuildConfig.SAMPLE_DATA) return
         val app = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO) {
             val db = com.dime.tracker.data.DimeDatabase.get(app)
-            if (db.getAllAccounts().any { it.name == "Sample Bank" }) return@launch
+            db.clearAllUserData()
             val cats = db.getAllCategories()
             fun cat(name: String, type: TransactionType) = cats.firstOrNull { it.name == name && it.type == type }?.id
             fun type(source: com.dime.tracker.model.MoneySource) =
@@ -523,7 +608,7 @@ class DimeViewModel @JvmOverloads constructor(
             add(0, 145.0, "Iced latte", "Coffee", wallet, 9)
             add(0, 165.0, "Lunch", "Food", wallet, 12)
             add(0, 642.5, "Groceries", "Groceries", bank, 17)
-            for (d in 1L until 120L) {
+            for (d in 1L until days.toLong()) {
                 habits.forEach { h ->
                     if (rnd.nextInt(100) < h.chance) {
                         add(d, rnd.nextInt(h.low, h.high + 1).toDouble(), h.note, h.category, if (h.high > 400) bank else wallet, h.hour)
@@ -559,6 +644,7 @@ class DimeViewModel @JvmOverloads constructor(
             db.upsertGoal(Goal(name = "Japan Trip", emoji = "✈️", targetAmount = 60000.0, savedAmount = 18500.0, dueEpochDay = today.plusMonths(8).toEpochDay()))
             db.upsertGoal(Goal(name = "Emergency Fund", emoji = "🛟", colorHex = 0xFF34C759L, targetAmount = 50000.0, savedAmount = 32000.0))
             db.upsertGoal(Goal(name = "New Headphones", emoji = "🎧", colorHex = 0xFFFE724EL, targetAmount = 4500.0, savedAmount = 4500.0))
+            addSampleHeldMoney(db, bank, wallet, today)
             repository.refreshAll()
         }
     }

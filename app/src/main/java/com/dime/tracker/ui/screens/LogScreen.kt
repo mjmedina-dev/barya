@@ -1,5 +1,6 @@
 package com.dime.tracker.ui.screens
 
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,7 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -84,15 +85,19 @@ private val LOG_DAY_FMT = DateTimeFormatter.ofPattern("EEE, d MMM", Locale.US)
 private val LOG_YEAR_DAY_FMT = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US)
 private val LOG_FUTURE_SUBTITLE_FMT = DateTimeFormatter.ofPattern("d MMM", Locale.US)
 
-@Immutable
-private data class DaySectionModel(
+/** One day of the log. Its heading is worked out when it's first shown: with years of entries most never are. */
+@Stable
+private class DaySectionModel(
     val epochDay: Long,
-    val dateText: String,
-    val totalText: String,
     val isFuture: Boolean,
     val items: List<Transaction>,
-    val transfers: List<Transfer>
-)
+    val transfers: List<Transfer>,
+    dateText: () -> String,
+    totalText: () -> String
+) {
+    val dateText by lazy(LazyThreadSafetyMode.NONE, dateText)
+    val totalText by lazy(LazyThreadSafetyMode.NONE, totalText)
+}
 
 private enum class LogFilterMode(val label: String, val tagLabel: String) {
     ALL("All Logs", ""),
@@ -118,6 +123,8 @@ fun LogScreen(
     transfers: List<Transfer> = emptyList(),
     accounts: List<Account> = emptyList(),
     onUndoTransfer: (Transfer) -> Unit = {},
+    /** Deletes at once; the user can undo it. */
+    onDeleteTransaction: (Long) -> Unit = {},
     today: LocalDate = LocalDate.now(),
     modifier: Modifier = Modifier
 ) {
@@ -164,12 +171,12 @@ fun LogScreen(
     // Loans moving in and out ("Debts & Loans") aren't spending or income, as in Insights and budgets.
     val totalExpense = remember(periodTransactions, categoriesById) {
         periodTransactions
-            .filter { it.type == TransactionType.EXPENSE && !DimeAnalytics.isLoanEntry(it, categoriesById) }
+            .filter { it.type == TransactionType.EXPENSE && DimeAnalytics.isOwnEntry(it, categoriesById) }
             .sumOf { it.amount }
     }
     val totalIncome = remember(periodTransactions, categoriesById) {
         periodTransactions
-            .filter { it.type == TransactionType.INCOME && !DimeAnalytics.isLoanEntry(it, categoriesById) }
+            .filter { it.type == TransactionType.INCOME && DimeAnalytics.isOwnEntry(it, categoriesById) }
             .sumOf { it.amount }
     }
     val netTotal = totalIncome - totalExpense
@@ -270,7 +277,7 @@ fun LogScreen(
 
     // What a list of entries comes to, without loans, as in the total at the top; nothing when it's only loans.
     fun netText(list: List<Transaction>): String {
-        val counted = list.filter { !DimeAnalytics.isLoanEntry(it, categoriesById) }
+        val counted = list.filter { DimeAnalytics.isOwnEntry(it, categoriesById) }
         if (counted.isEmpty()) return ""
         val net = counted.sumOf { if (it.type == TransactionType.INCOME) it.amount else -it.amount }
         return DimeAnalytics.formatCurrency(net, currency, signed = net > 0.005)
@@ -278,29 +285,37 @@ fun LogScreen(
 
     val daySections = remember(groupedByDay, visibleTransfers, todayEpoch, today.year, currency, categoriesById) {
         groupedByDay.map { (epochDay, dayList) ->
-            val date = LocalDate.ofEpochDay(epochDay)
-            val dateText = when (epochDay) {
-                todayEpoch -> "TODAY"
-                todayEpoch - 1L -> "YESTERDAY"
-                todayEpoch + 1L -> "TOMORROW"
-                else -> if (date.year == today.year) {
-                    date.format(LOG_DAY_FMT).uppercase(Locale.US)
-                } else {
-                    date.format(LOG_YEAR_DAY_FMT).uppercase(Locale.US)
-                }
-            }
             DaySectionModel(
                 epochDay = epochDay,
-                dateText = dateText,
-                totalText = netText(dayList),
                 isFuture = epochDay > todayEpoch,
                 items = dayList,
-                transfers = visibleTransfers[epochDay].orEmpty()
+                transfers = visibleTransfers[epochDay].orEmpty(),
+                dateText = {
+                    val date = LocalDate.ofEpochDay(epochDay)
+                    when (epochDay) {
+                        todayEpoch -> "TODAY"
+                        todayEpoch - 1L -> "YESTERDAY"
+                        todayEpoch + 1L -> "TOMORROW"
+                        else -> date.format(if (date.year == today.year) LOG_DAY_FMT else LOG_YEAR_DAY_FMT).uppercase(Locale.US)
+                    }
+                },
+                totalText = { netText(dayList) }
             )
         }
     }
 
     val upcomingTotalStr = remember(upcomingPreviews, currency, categoriesById) { netText(upcomingPreviews) }
+
+    // Asked about before it goes: a short swipe, or one that takes a debt with it.
+    var deleting by remember { mutableStateOf<Transaction?>(null) }
+    deleting?.let { tx ->
+        com.dime.tracker.ui.dime.DeleteDialog(
+            title = if (tx.type == TransactionType.INCOME) "Delete Income?" else "Delete Expense?",
+            message = if (tx.debtPart != null) "It belongs to a debt, which changes with it. You can undo this right after deleting." else "You can undo this right after deleting.",
+            onDismiss = { deleting = null },
+            onDelete = { deleting = null; onDeleteTransaction(tx.id) }
+        )
+    }
 
     Column(
         modifier = modifier
@@ -315,7 +330,19 @@ fun LogScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (searchMode) {
+            // The search field widens out of its button, and folds back into it.
+            androidx.compose.animation.AnimatedContent(
+                targetState = searchMode,
+                transitionSpec = {
+                    (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)) +
+                        androidx.compose.animation.scaleIn(androidx.compose.animation.core.tween(260), initialScale = 0.85f, transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)))
+                        .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)))
+                },
+                label = "search",
+                modifier = Modifier.weight(1f)
+            ) { searching ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (searching) {
                 Surface(
                     shape = CircleShape,
                     color = Color.Transparent,
@@ -415,6 +442,8 @@ fun LogScreen(
                 }
 
                 Spacer(modifier = Modifier.weight(1f))
+            }
+                }
             }
 
             Box {
@@ -568,19 +597,13 @@ fun LogScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Box {
-                                Text(
-                                    text = effectiveMode.heading,
-                                    style = appFont(20, FontWeight.Medium),
-                                    color = BaryaTheme.colors.subtitleText,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            if (settings.incomeTracking) {
-                                                showSummaryModeMenu = true
-                                            }
-                                        }
-                                        .padding(vertical = 4.dp, horizontal = 4.dp)
-                                )
+                                // A button like the period beside it; without income there's nothing to switch to.
+                                if (settings.incomeTracking) GlassCapsuleButton(
+                                    title = effectiveMode.heading,
+                                    trailingIcon = R.drawable.ic_sf_chevron_up_chevron_down,
+                                    onClick = { showSummaryModeMenu = true },
+                                    style = appFont(20, FontWeight.Medium)
+                                ) else Text(effectiveMode.heading, style = appFont(20, FontWeight.Medium), color = BaryaTheme.colors.subtitleText)
                                 if (showSummaryModeMenu) GlassPopoverMenu(onDismiss = { showSummaryModeMenu = false }) {
                                     LogSummaryMode.entries.forEach { mode ->
                                         GlassPopoverRow(
@@ -693,7 +716,7 @@ fun LogScreen(
                 item(key = "empty_filtered", contentType = "empty") {
                     DimeEmptyState(
                         iconRes = R.drawable.ic_sf_tray,
-                        title = if (filterMode == LogFilterMode.UPCOMING) "No upcoming logs"
+                        title = if (filterMode == LogFilterMode.UPCOMING) "No upcoming transactions"
                         else stringResource(R.string.log_empty_title),
                         actionLabel = if (filterMode == LogFilterMode.ALL) "Add Transaction" else null,
                         onAction = if (filterMode == LogFilterMode.ALL) onAddClick else null
@@ -719,7 +742,8 @@ fun LogScreen(
                             category = categoriesById[tx.categoryId],
                             settings = settings,
                             isFuture = section.isFuture,
-                            onClick = { onEditTransaction(editableTarget) }
+                            onClick = { onEditTransaction(editableTarget) },
+                            onSwipeDelete = { sure -> if (sure && editableTarget.debtPart == null) onDeleteTransaction(editableTarget.id) else deleting = editableTarget }
                         )
                         }
                     }
@@ -762,7 +786,8 @@ private fun DimeSingleTransactionRow(
     category: Category?,
     settings: AppSettings,
     isFuture: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onSwipeDelete: ((confirmed: Boolean) -> Unit)? = null
 ) {
     val emoji = category?.emoji ?: "📌"
     val colorHex = category?.colorHex ?: DimeColorPalette.categoryColors.first()
@@ -791,7 +816,12 @@ private fun DimeSingleTransactionRow(
         title = displayTitle,
         subtitle = subtitle,
         amount = amountText,
-        amountColor = if (transaction.type == TransactionType.INCOME) BaryaTheme.colors.incomeGreen else BaryaTheme.colors.primaryText,
+        amountColor = when {
+            // Someone else's money passing through: shown, but never like the user's own income.
+            category?.systemKey == Category.SYSTEM_KEY_HELD -> BaryaTheme.colors.subtitleText
+            transaction.type == TransactionType.INCOME -> BaryaTheme.colors.incomeGreen
+            else -> BaryaTheme.colors.primaryText
+        },
         icon = {
             CategoryIcon(
                 emoji = emoji,
@@ -801,6 +831,7 @@ private fun DimeSingleTransactionRow(
         },
         onClick = onClick,
         future = isFuture,
-        repeating = isRecurring
+        repeating = isRecurring,
+        onSwipeDelete = onSwipeDelete
     )
 }

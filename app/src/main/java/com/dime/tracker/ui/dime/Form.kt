@@ -57,6 +57,7 @@ import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.dime.tracker.R
 import com.dime.tracker.model.DimeAnalytics
@@ -69,6 +70,18 @@ internal val LocalInFormCard = staticCompositionLocalOf { false }
 internal fun Modifier.formRow(): Modifier =
     if (LocalInFormCard.current) this
     else clip(RoundedCornerShape(16.dp)).background(Dime.colors.primaryText.copy(alpha = 0.06f))
+
+/** A form row with a switch, in the look of a [DropdownRow]. */
+@Composable
+fun SwitchRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().formRow().padding(horizontal = 16.dp).heightIn(min = 56.dp)
+    ) {
+        Text(label, style = appFont(17, FontWeight.Medium), color = Dime.colors.subtitleText, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 12.dp))
+        DimeSwitch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
 
 /** Rows that belong together, in one rounded card; put a [FormDivider] between them. */
 @Composable
@@ -222,7 +235,7 @@ fun TextRow(
             modifier = Modifier.weight(1f).padding(start = 16.dp).focusRequester(focus).semantics { contentDescription = label },
             decorationBox = { field ->
                 Box(contentAlignment = Alignment.CenterEnd) {
-                    if (value.isEmpty()) Text(placeholder, style = appFont(17, FontWeight.Medium), color = colors.subtitleText.copy(alpha = 0.6f), maxLines = 1)
+                    if (value.isEmpty()) Text(placeholder, style = appFont(17, FontWeight.Medium), color = colors.subtitleText.copy(alpha = 0.75f), maxLines = 1)
                     field()
                 }
             }

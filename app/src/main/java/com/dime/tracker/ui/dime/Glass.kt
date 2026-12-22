@@ -1,6 +1,16 @@
 // Adapted from Dime's Android port (rafsoh/dimeApp, components/Glass.kt, commit 9eb8de5). GPL-3.0.
 package com.dime.tracker.ui.dime
 
+import android.app.ActivityManager
+import android.content.Context
+import android.os.Build
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import com.dime.tracker.ui.components.dimePressableScale
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,18 +40,29 @@ import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.rememberHazeState
 
-internal val LocalGlassBlurEnabled = staticCompositionLocalOf { true }
+/** What's behind the menus of a window, captured only while one of them is open: capturing costs time on every frame. */
+private class PopoverBackdrop(val haze: HazeState) {
+    var menus by mutableIntStateOf(0)
+}
 
-private val LocalPopoverBackdrop = staticCompositionLocalOf<HazeState?> { null }
+private val LocalPopoverBackdrop = staticCompositionLocalOf<PopoverBackdrop?> { null }
 
-/** Captures the window content for anchored popovers, including the controls near the anchor. */
+/** Whether the phone blurs quickly: it needs Android 12, and enough memory. Others get solid menus. */
+private fun blursQuickly(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+    val manager = context.getSystemService(ActivityManager::class.java) ?: return false
+    val memory = ActivityManager.MemoryInfo().also(manager::getMemoryInfo).totalMem
+    return !manager.isLowRamDevice && memory > 3_500_000_000L
+}
+
+/** Lets menus blur the window's content behind them. */
 @Composable
 internal fun GlassWindow(content: @Composable () -> Unit) {
-    val popovers = rememberHazeState(blurEnabled = true)
-    CompositionLocalProvider(LocalPopoverBackdrop provides popovers) {
-        Box(Modifier.hazeSource(popovers)) { content() }
+    val context = LocalContext.current
+    val backdrop = remember { if (blursQuickly(context)) PopoverBackdrop(HazeState()) else null }
+    CompositionLocalProvider(LocalPopoverBackdrop provides backdrop) {
+        Box(if (backdrop != null && backdrop.menus > 0) Modifier.hazeSource(backdrop.haze) else Modifier) { content() }
     }
 }
 
@@ -56,20 +77,22 @@ internal fun Modifier.glassBackdrop(shape: Shape, tint: Color, popover: Boolean 
     val clipped = clip(shape)
     // Only menus blur what's behind them. Buttons and capsules sit on plain surfaces, where a blur costs a lot per
     // frame and shows nothing.
-    val state = if (popover) LocalPopoverBackdrop.current else null
-    if (state == null) return clipped.background(tint)
+    if (!popover) return clipped.background(tint)
     val base = colors.primaryBackground
+    val backdrop = LocalPopoverBackdrop.current?.takeIf { LocalView.current.isHardwareAccelerated }
+        ?: return clipped.background(base).background(tint)
+    DisposableEffect(backdrop) {
+        backdrop.menus++
+        onDispose { backdrop.menus-- }
+    }
     val style = HazeStyle(
         backgroundColor = base,
         tints = emptyList(),
-        blurRadius = 26.dp,
+        blurRadius = 40.dp,
         noiseFactor = 0f,
-        fallbackTint = HazeTint(base.copy(alpha = 0.85f)),
+        fallbackTint = HazeTint(base.copy(alpha = 0.95f)),
     )
-    val canBlur = LocalGlassBlurEnabled.current && LocalView.current.isHardwareAccelerated
-    return clipped.hazeEffect(state, style) {
-        blurEnabled = canBlur
-    }.background(tint)
+    return clipped.hazeEffect(backdrop.haze, style) { blurEnabled = true }.background(tint)
 }
 
 @Composable
@@ -89,13 +112,15 @@ fun GlassIconButton(
     /** Unspecified uses the icon's own size, which is drawn to match the SF Symbol at body size. */
     iconSize: Dp = Dp.Unspecified,
 ) {
+    val interaction = androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(44.dp)
+            .dimePressableScale(interaction, 0.93f)
             .glass(CircleShape, tint)
             .clip(CircleShape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(interaction, androidx.compose.foundation.LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { this.contentDescription = contentDescription },
     ) {
         Icon(

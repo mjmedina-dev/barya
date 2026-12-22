@@ -7,4 +7,5 @@
     <exclude domain="database" path="dime_tracker.db-shm" />
     <exclude domain="sharedpref" path="dime_settings.xml" />
     <exclude domain="sharedpref" path="barya_widgets.xml" />
+    <exclude domain="sharedpref" path="barya_welcome.xml" />
 </full-backup-content>

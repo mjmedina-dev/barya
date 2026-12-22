@@ -68,10 +68,10 @@ object BaryaWidgetUpdater {
     private fun isSystemDark(context: Context) =
         (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
-    /** Widgets follow the app theme (Light / Dark / System / Pink) and Nothing OS 5.0 Lucent glass style. */
+    /** Widgets follow the app theme (Light / Dark / System / Pink / Coastal) and Nothing OS 5.0 Lucent glass style. */
     private fun palette(context: Context, settings: AppSettings): WidgetPalette {
         val dark = when (settings.themeMode) {
-            ThemeMode.LIGHT, ThemeMode.PINK -> false
+            ThemeMode.LIGHT, ThemeMode.PINK, ThemeMode.COASTAL -> false
             ThemeMode.DARK -> true
             ThemeMode.SYSTEM -> isSystemDark(context)
         }
@@ -86,7 +86,17 @@ object BaryaWidgetUpdater {
                 text = 0xFF3A1424.toInt(),
                 subtitle = if (lucent) 0xC83A1424.toInt() else 0xFF8E4A62.toInt(),
                 bar = 0xFFD4497D.toInt(),
-                button = 0xFFD4497D.toInt(),
+                button = 0xFFC83B70.toInt(),
+                onButton = 0xFFFFFFFF.toInt()
+            )
+        }
+        if (settings.themeMode == ThemeMode.COASTAL) {
+            return WidgetPalette(
+                card = if (lucent) R.drawable.bg_widget_card_lucent_coastal else R.drawable.bg_widget_card_coastal,
+                text = 0xFF213448.toInt(),
+                subtitle = if (lucent) 0xC8213448.toInt() else 0xFF4A5D6E.toInt(),
+                bar = 0xFF3E6479.toInt(),
+                button = 0xFF213448.toInt(),
                 onButton = 0xFFFFFFFF.toInt()
             )
         }
@@ -209,7 +219,7 @@ object BaryaWidgetUpdater {
         /** Expenses up to today, without loans moving out, which aren't spending (as in Insights and the Log). */
         val expenses: List<Transaction> = transactions.filter {
             it.type == TransactionType.EXPENSE && it.dateEpochDay <= today.toEpochDay() &&
-                !DimeAnalytics.isLoanEntry(it, categoriesById)
+                DimeAnalytics.isOwnEntry(it, categoriesById)
         }
     }
 

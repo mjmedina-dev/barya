@@ -17,6 +17,8 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
@@ -78,22 +80,23 @@ data class BaryaColors(
 
 private val DimeLightColors = BaryaColors(
     isDark = false,
-    primaryBackground = Color(0xFFFFFFFF),
-    secondaryBackground = Color(0xFFF6F6F6),
-    tertiaryBackground = Color(0xFFEBEBED),
-    budgetBackground = Color(0xFFFBFBFB),
-    settingsBackground = Color(0xFFF4F4F5),
-    outline = Color(0xFFECF0F4),
+    // The page is a clear grey, so white cards, menus and fields stand apart from it.
+    primaryBackground = Color(0xFFE6E7EC),
+    secondaryBackground = Color(0xFFD9DAE0),
+    tertiaryBackground = Color(0xFFDEDFE5),
+    budgetBackground = Color(0xFFFFFFFF),
+    settingsBackground = Color(0xFFFFFFFF),
+    outline = Color(0xFFD3D5DC),
     primaryText = Color(0xFF010101),
-    subtitleText = Color(0xFFA6A6A6),
-    evenLighterText = Color(0xFFC7C7CC),
+    subtitleText = Color(0xFF606068),
+    evenLighterText = Color(0xFF74747C),
     darkBackground = Color(0xFF3C3C3C),
     lightIcon = Color(0xFFFFFFFF),
     darkIcon = Color(0xFF3D3D3D),
-    greyIcon = Color(0xFFDADADA),
-    incomeGreen = Color(0xFF00A86F),
-    alertRed = Color(0xFFFE473A),
-    budgetRed = Color(0xFFF17879),
+    greyIcon = Color(0xFF8A8A93),
+    incomeGreen = Color(0xFF007A50),
+    alertRed = Color(0xFFC9281C),
+    budgetRed = Color(0xFFC43A3C),
     yellow = Color(0xFFFDCC41),
     switchGreen = Color(0xFF34C759)
 )
@@ -107,14 +110,14 @@ private val DimeDarkColors = BaryaColors(
     settingsBackground = Color(0xFF1C1C1E),
     outline = Color(0xFF38383A),
     primaryText = Color(0xFFFFFFFF),
-    subtitleText = Color(0xFF8E8E93),
+    subtitleText = Color(0xFF9C9CA2),
     evenLighterText = Color(0xFF8E8E93),
     darkBackground = Color(0xFFFFFFFF),
     lightIcon = Color(0xFF1C1C1E),
     darkIcon = Color(0xFFFBFBFB),
     greyIcon = Color(0x8CDADADA),
     incomeGreen = Color(0xFF0FFFA9),
-    alertRed = Color(0xFFFE473A),
+    alertRed = Color(0xFFFF6B60),
     budgetRed = Color(0xFFF17879),
     yellow = Color(0xFFFDCC41),
     switchGreen = Color(0xFF30D158)
@@ -134,17 +137,45 @@ private val DimePinkColors = BaryaColors(
     settingsBackground = Color(0xFFFFECE6),
     outline = Color(0xFFF7D3D0),
     primaryText = Color(0xFF3A1424),
-    subtitleText = Color(0xFF9A5A72),
-    evenLighterText = Color(0xFFD7A9B9),
-    darkBackground = PinkRaspberry,
+    subtitleText = Color(0xFF884A62),
+    evenLighterText = Color(0xFFA0687F),
+    darkBackground = Color(0xFFC83B70),
     lightIcon = Color(0xFFFFFFFF),
     darkIcon = Color(0xFF5A2338),
-    greyIcon = Color(0xFFF2C9D3),
-    incomeGreen = Color(0xFF00A86F),
-    alertRed = Color(0xFFE5383B),
-    budgetRed = Color(0xFFC7254E),
+    greyIcon = Color(0xFFC07A92),
+    incomeGreen = Color(0xFF007A50),
+    alertRed = Color(0xFFC0222A),
+    budgetRed = Color(0xFFB81F47),
     yellow = Color(0xFFFDCC41),
     switchGreen = PinkRaspberry
+)
+
+/** Coastal theme built from Sand #EAE0CF, Dusty Blue #94B4C1 and Navy #213448. */
+private val CoastalSand = Color(0xFFEAE0CF)
+private val CoastalBlue = Color(0xFF94B4C1)
+private val CoastalNavy = Color(0xFF213448)
+
+private val DimeCoastalColors = BaryaColors(
+    isDark = false,
+    primaryBackground = CoastalSand,
+    secondaryBackground = Color(0xFFD5E1E6),
+    tertiaryBackground = CoastalBlue,
+    // Cards are a paler sand, so they stand apart from the page.
+    budgetBackground = Color(0xFFF7F2E8),
+    settingsBackground = Color(0xFFF3ECDF),
+    outline = Color(0xFFD3C7B1),
+    primaryText = CoastalNavy,
+    subtitleText = Color(0xFF4A5D6E),
+    evenLighterText = Color(0xFF55687A),
+    darkBackground = CoastalNavy,
+    lightIcon = Color(0xFFFFFFFF),
+    darkIcon = Color(0xFF2B4058),
+    greyIcon = Color(0xFF6F8494),
+    incomeGreen = Color(0xFF006B46),
+    alertRed = Color(0xFFA82A22),
+    budgetRed = Color(0xFF9E2F3A),
+    yellow = Color(0xFFFDCC41),
+    switchGreen = Color(0xFF3E6479)
 )
 
 @Immutable
@@ -161,6 +192,26 @@ data class BaryaSpacing(
 val LocalBaryaColors = staticCompositionLocalOf { DimeLightColors }
 val LocalBaryaSpacing = staticCompositionLocalOf { BaryaSpacing() }
 val LocalReducedMotion = staticCompositionLocalOf { false }
+
+/**
+ * This colour, darkened or lightened only as far as it takes to be read as text on [background]: categories can be
+ * any colour, and yellow on white can't be read.
+ */
+fun Color.readableOn(background: Color): Color {
+    fun contrast(c: Color): Float {
+        val a = c.luminance() + 0.05f
+        val b = background.luminance() + 0.05f
+        return maxOf(a, b) / minOf(a, b)
+    }
+    val towards = if (background.luminance() > 0.4f) Color.Black else Color.White
+    var step = 0f
+    var color = this
+    while (contrast(color) < 4.5f && step < 1f) {
+        step += 0.05f
+        color = lerp(this, towards, step)
+    }
+    return color
+}
 
 object BaryaTheme {
     val colors: BaryaColors
@@ -292,16 +343,18 @@ fun DimeTheme(
         ThemeMode.SYSTEM -> systemDark
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
-        ThemeMode.PINK -> false
+        ThemeMode.PINK, ThemeMode.COASTAL -> false
     }
 
     val baryaColors = when {
         themeMode == ThemeMode.PINK -> DimePinkColors
+        themeMode == ThemeMode.COASTAL -> DimeCoastalColors
         isDark -> DimeDarkColors
         else -> DimeLightColors
     }
 
-    val m3Scheme = if (isDark) {
+    // Kept between redraws: a new one would redraw every page each time any data changed.
+    val m3Scheme = remember(baryaColors, isDark) { if (isDark) {
         darkColorScheme(
             primary = baryaColors.darkBackground,
             onPrimary = baryaColors.lightIcon,
@@ -339,7 +392,7 @@ fun DimeTheme(
             outline = baryaColors.outline,
             error = baryaColors.alertRed
         )
-    }
+    } }
 
     val context = LocalContext.current
     val reduceMotion = remember {
@@ -366,7 +419,7 @@ fun DimeTheme(
 
     CompositionLocalProvider(
         LocalBaryaColors provides baryaColors,
-        LocalBaryaSpacing provides BaryaSpacing(),
+        LocalBaryaSpacing provides remember { BaryaSpacing() },
         LocalReducedMotion provides reduceMotion,
         com.dime.tracker.ui.dime.LocalAppFontFamily provides fontFamily
     ) {

@@ -40,7 +40,8 @@ object SettingsStore {
         const val UPCOMING = "show_upcoming"
         const val ANIMATED = "animated_charts"
         const val HAPTICS = "haptics_enabled"
-        const val SUMMARY = "log_summary_mode"
+        /** Renamed when Net Total became the default, so it shows for everyone until they pick another. */
+        const val SUMMARY = "log_summary_mode_2"
         const val REMINDER_ON = "reminder_enabled"
         const val REMINDER_RANDOM = "reminder_random"
         const val REMINDER_HOUR = "reminder_hour"
@@ -105,7 +106,7 @@ object SettingsStore {
             showUpcomingLogs = prefs.getBoolean(K.UPCOMING, true),
             animatedCharts = prefs.getBoolean(K.ANIMATED, true),
             hapticsEnabled = prefs.getBoolean(K.HAPTICS, true),
-            logSummaryMode = enumPref(K.SUMMARY, LogSummaryMode.TOTAL_SPENT, LogSummaryMode::valueOf),
+            logSummaryMode = enumPref(K.SUMMARY, LogSummaryMode.NET_TOTAL, LogSummaryMode::valueOf),
             reminderEnabled = prefs.getBoolean(K.REMINDER_ON, false),
             reminderRandomTime = prefs.getBoolean(K.REMINDER_RANDOM, false),
             reminderHour = prefs.getInt(K.REMINDER_HOUR, 20).coerceIn(0, 23),

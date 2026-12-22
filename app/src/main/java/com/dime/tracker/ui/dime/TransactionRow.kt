@@ -1,6 +1,8 @@
 // Adapted from Dime's Android port (rafsoh/dimeApp, components/TransactionRow.kt, commit 9eb8de5). GPL-3.0.
 package com.dime.tracker.ui.dime
 
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -82,49 +84,25 @@ fun TransactionRow(
     val haptics = LocalHapticFeedback.current
     val screenWidth = LocalWindowInfo.current.containerSize.width.toFloat().coerceAtLeast(1f)
 
+    // Read while drawing, never while composing, so a swipe only moves the row instead of redoing it every frame.
     var offset by remember { mutableFloatStateOf(0f) }
-    val asks = abs(offset) > screenWidth * 0.2f
-    val deletes = abs(offset) > screenWidth * 0.42f
-    val reveal = min(1f, abs(offset) / (screenWidth * 0.2f))
-    LaunchedEffect(asks) { if (asks) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick) }
-    LaunchedEffect(deletes) { if (deletes) haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) }
+    val swiped by remember { derivedStateOf { offset != 0f } }
 
     val interaction = remember { MutableInteractionSource() }
-    val highlighted = interaction.collectIsPressedAsState().value && offset == 0f
+    val highlighted = interaction.collectIsPressedAsState().value && !swiped
     val scale by animateFloatAsState(if (highlighted) 0.98f else 1f, spring(dampingRatio = 0.7f, stiffness = 630f))
     var showMenu by remember { mutableStateOf(false) }
 
     Box(modifier) {
-        if (onSwipeDelete != null) {
-            val buttonScale by animateFloatAsState(if (deletes) 1.08f else 0.6f + 0.4f * reveal, spring(dampingRatio = 0.55f, stiffness = 440f))
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 10.dp)
-                    .offset { IntOffset(max(0f, 66.dp.toPx() + offset).roundToInt(), 0) }
-                    .graphicsLayer {
-                        scaleX = buttonScale
-                        scaleY = buttonScale
-                        alpha = reveal
-                    }
-                    .size(44.dp)
-                    .background(if (deletes) colors.alertRed.copy(alpha = 0.35f) else colors.glassTint, CircleShape),
-            ) {
-                Icon(
-                    painterResource(if (deletes) R.drawable.ic_sf_trash_fill else R.drawable.ic_sf_trash),
-                    contentDescription = null,
-                    tint = if (deletes) colors.alertRed else colors.primaryText,
-                )
-            }
-        }
+        // Only there while the row is swiped.
+        if (onSwipeDelete != null && swiped) SwipeDeleteButton({ offset }, screenWidth, Modifier.align(Alignment.CenterEnd))
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
-                .offset { IntOffset(offset.roundToInt(), 0) }
                 .graphicsLayer {
+                    translationX = offset
                     scaleX = scale
                     scaleY = scale
                 }
@@ -188,7 +166,8 @@ fun TransactionRow(
                     amount,
                     style = appFont(17, FontWeight.SemiBold).copy(color = if (future) colors.subtitleText else amountColor),
                     maxLines = 1,
-                    autoSize = TextAutoSize.StepBased(minFontSize = 13.sp, maxFontSize = 17.sp),
+                    // Finding a size measures the text several times over: only for amounts long enough to need it.
+                    autoSize = if (amount.length > 14) TextAutoSize.StepBased(minFontSize = 13.sp, maxFontSize = 17.sp) else null,
                 )
                 if (convertedAmount != null) {
                     Text(convertedAmount, style = appFont(13, FontWeight.Medium), color = colors.subtitleText, maxLines = 1)
@@ -206,6 +185,41 @@ fun TransactionRow(
                 }
             }
         }
+    }
+}
+
+/** The delete button a swiped row uncovers, growing with the swipe and turning red once letting go deletes. */
+@Composable
+private fun SwipeDeleteButton(offset: () -> Float, screenWidth: Float, modifier: Modifier) {
+    val colors = Dime.colors
+    val haptics = LocalHapticFeedback.current
+    val current by rememberUpdatedState(offset)
+    val asks by remember(screenWidth) { derivedStateOf { abs(current()) > screenWidth * 0.2f } }
+    val deletes by remember(screenWidth) { derivedStateOf { abs(current()) > screenWidth * 0.42f } }
+    LaunchedEffect(asks) { if (asks) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick) }
+    LaunchedEffect(deletes) { if (deletes) haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) }
+    // The bounce as it crosses the line where letting go deletes.
+    val armed by animateFloatAsState(if (deletes) 1.08f else 1f, spring(dampingRatio = 0.55f, stiffness = 440f))
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .padding(end = 10.dp)
+            .graphicsLayer {
+                val reveal = min(1f, abs(current()) / (screenWidth * 0.2f))
+                translationX = max(0f, 66.dp.toPx() + current())
+                val size = (0.6f + 0.4f * reveal) * armed
+                scaleX = size
+                scaleY = size
+                alpha = reveal
+            }
+            .size(44.dp)
+            .background(if (deletes) colors.alertRed.copy(alpha = 0.35f) else colors.glassTint, CircleShape),
+    ) {
+        Icon(
+            painterResource(if (deletes) R.drawable.ic_sf_trash_fill else R.drawable.ic_sf_trash),
+            contentDescription = null,
+            tint = if (deletes) colors.alertRed else colors.primaryText,
+        )
     }
 }
 

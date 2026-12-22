@@ -21,7 +21,7 @@ import com.dime.tracker.ui.theme.BaryaColors
 import com.dime.tracker.ui.theme.BaryaTheme
 import java.util.Locale
 
-/** Dime's components read `DimeColors`; in Barya those are the active theme's colours (Light, Dark or Pink). */
+/** Dime's components read `DimeColors`; in Barya those are the active theme's colours (Light, Dark, Pink or Coastal). */
 typealias DimeColors = BaryaColors
 
 /** `Dime.colors.primaryText` and friends, as in Dime. */

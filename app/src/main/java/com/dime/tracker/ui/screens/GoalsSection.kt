@@ -90,7 +90,7 @@ internal fun GoalsContent(
         com.dime.tracker.ui.components.PlanEmptyBox {
             DimeEmptyState(
                 iconRes = R.drawable.ic_sf_plus,
-                title = "Save up for something.\nAdd your first goal.",
+                title = "No savings goals yet.\nCreate a goal to start saving.",
                 actionLabel = "New Goal",
                 onAction = { editing = Goal(name = "", targetAmount = 0.0) }
             )
@@ -98,7 +98,7 @@ internal fun GoalsContent(
     } else {
         LazyColumn(
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomPadding),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = com.dime.tracker.ui.dime.LocalHeaderInset.current, bottom = bottomPadding),
             modifier = Modifier.fillMaxSize()
         ) {
             items(goals, key = { it.id }) { goal ->
@@ -183,6 +183,8 @@ private fun GoalEditor(
     /** Gets the account to put the goal's money back into (null: none). */
     onDelete: ((Long?) -> Unit)?,
 ) {
+    // Goals are the user's own savings, so managed accounts are left out.
+    val own = remember(accounts) { accounts.filter { !it.isHeld } }
     var name by remember(initial.id) { mutableStateOf(initial.name) }
     var emoji by remember(initial.id) { mutableStateOf(initial.emoji) }
     var color by remember(initial.id) { androidx.compose.runtime.mutableLongStateOf(initial.colorHex) }
@@ -191,8 +193,8 @@ private fun GoalEditor(
     var due by remember(initial.id) { mutableStateOf(initial.dueEpochDay) }
     var accountId by remember(initial.id) {
         mutableStateOf(
-            if (initial.id == 0L) accounts.firstOrNull()?.id
-            else initial.lastAccountId?.takeIf { id -> accounts.any { it.id == id } }
+            if (initial.id == 0L) own.firstOrNull()?.id
+            else initial.lastAccountId?.takeIf { id -> own.any { it.id == id } }
         )
     }
     var pickDate by remember(initial.id) { mutableStateOf(false) }
@@ -200,7 +202,7 @@ private fun GoalEditor(
     val targetValue = DimeAnalytics.parseAmountInput(target) ?: 0.0
     val savedValue = DimeAnalytics.parseAmountInput(saved) ?: 0.0
     val savedDelta = DimeAnalytics.roundToCents(savedValue - initial.savedAmount)
-    val selectedAccount = accounts.firstOrNull { it.id == accountId }
+    val selectedAccount = own.firstOrNull { it.id == accountId }
     val tooMuch = savedDelta > 0.0 && selectedAccount != null && savedDelta > selectedAccount.balance + 0.005
     val valid = name.isNotBlank() && targetValue > 0.0 && !tooMuch
     val symbol = settings.currency.symbol
@@ -219,12 +221,12 @@ private fun GoalEditor(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = androidx.compose.ui.text.input.ImeAction.Done)
                     )
                 }
-                if (accounts.isNotEmpty() && savedDelta != 0.0) {
+                if (own.isNotEmpty() && savedDelta != 0.0) {
                     com.dime.tracker.ui.dime.AccountDropdown(
                         if (savedDelta > 0.0) "Take From" else "Put Back Into",
-                        accounts,
+                        own,
                         accountId,
-                        none = "Don't Log",
+                        noneDetail = "Goal only",
                         balance = { DimeAnalytics.formatCurrency(it, settings.currency) }
                     ) { accountId = it }
                     if (tooMuch) {
@@ -272,17 +274,17 @@ private fun GoalEditor(
     }
     if (confirmDelete && onDelete != null) {
         // What the goal holds goes back where it came from: the account money last moved with, if it's still there.
-        val holds = initial.savedAmount > 0.005 && accounts.isNotEmpty()
-        var returnTo by remember { mutableStateOf(initial.lastAccountId?.takeIf { id -> accounts.any { it.id == id } }) }
+        val holds = initial.savedAmount > 0.005 && own.isNotEmpty()
+        var returnTo by remember { mutableStateOf(initial.lastAccountId?.takeIf { id -> own.any { it.id == id } }) }
         com.dime.tracker.ui.dime.DeleteDialog(
             title = "Delete Goal?",
-            message = "This can't be undone.",
+            message = "This action cannot be undone.",
             onDismiss = { confirmDelete = false },
             onDelete = { onDelete(if (holds) returnTo else null) },
             extra = if (!holds) null else ({
                 val exact = DimeAnalytics.formatCurrency(initial.savedAmount, settings.currency)
                 Text("Put the $exact it holds back into:", style = appFont(15, FontWeight.Medium), color = BaryaTheme.colors.subtitleText)
-                com.dime.tracker.ui.dime.AccountDropdown("Account", accounts, returnTo, none = "Don't Put Back") { returnTo = it }
+                com.dime.tracker.ui.dime.AccountDropdown("Account", own, returnTo, noneDetail = "Not returned") { returnTo = it }
             })
         )
     }
@@ -322,7 +324,7 @@ private fun GoalHistory(moves: List<GoalMove>, accounts: List<Account>, settings
 }
 
 /**
- * Adds money to a goal or takes it out, from or back into an account, or none ("Don't Log": only the goal changes,
+ * Adds money to a goal or takes it out, from or back into an account, or none ("No Account": only the goal changes,
  * for money that was put aside some other way).
  */
 @Composable
@@ -334,13 +336,14 @@ private fun GoalContribution(
     onDismiss: () -> Unit,
     onMove: (amount: Double, accountId: Long?) -> Unit,
 ) {
+    val own = remember(accounts) { accounts.filter { !it.isHeld } }
     var amount by remember(goal.id, startTakingOut) { mutableStateOf("") }
     var withdraw by remember(goal.id, startTakingOut) { mutableStateOf(startTakingOut) }
     // The account money last moved with, else the first.
     var accountId by remember(goal.id, startTakingOut) {
-        mutableStateOf(goal.lastAccountId?.takeIf { id -> accounts.any { it.id == id } } ?: accounts.firstOrNull()?.id)
+        mutableStateOf(goal.lastAccountId?.takeIf { id -> own.any { it.id == id } } ?: own.firstOrNull()?.id)
     }
-    val account = accounts.firstOrNull { it.id == accountId }
+    val account = own.firstOrNull { it.id == accountId }
     val value = DimeAnalytics.parseAmountInput(amount) ?: 0.0
     val tooMuch = !withdraw && account != null && value > account.balance + 0.005
     val moreThanSaved = withdraw && value > goal.savedAmount + 0.005
@@ -354,12 +357,12 @@ private fun GoalContribution(
                 }
                 com.dime.tracker.ui.dime.AmountField(
                     "Amount", amount, settings.currency.symbol, { amount = it },
-                    error = "There's only ${DimeAnalytics.formatCurrency(goal.savedAmount, settings.currency)} in this goal.".takeIf { moreThanSaved },
+                    error = "This goal has only ${DimeAnalytics.formatCurrency(goal.savedAmount, settings.currency)} saved.".takeIf { moreThanSaved },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = androidx.compose.ui.text.input.ImeAction.Done)
                 )
-                if (accounts.isNotEmpty()) {
+                if (own.isNotEmpty()) {
                     com.dime.tracker.ui.dime.AccountDropdown(
-                        if (withdraw) "Put Back Into" else "Take From", accounts, accountId, none = "Don't Log",
+                        if (withdraw) "Put Back Into" else "Take From", own, accountId, noneDetail = "Goal only",
                         balance = { DimeAnalytics.formatCurrency(it, settings.currency) }
                     ) { accountId = it }
                     if (tooMuch) Text("Not enough in ${account?.name.orEmpty()}", style = appFont(15, FontWeight.Medium), color = BaryaTheme.colors.alertRed)

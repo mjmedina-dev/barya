@@ -1,5 +1,10 @@
 package com.dime.tracker.ui.screens
 
+import com.dime.tracker.ui.components.dimePressableScale
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.Icon
+import androidx.compose.ui.res.painterResource
+import com.dime.tracker.ui.dime.glass
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -14,6 +19,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -78,7 +84,6 @@ import com.dime.tracker.ui.components.DimeBudgetMeter
 import com.dime.tracker.ui.components.DimeChoicePill
 import com.dime.tracker.ui.components.DimeDualAmountText
 import com.dime.tracker.ui.components.DimeEmptyState
-import com.dime.tracker.ui.components.DimeGlassCircleButton
 import com.dime.tracker.ui.components.DimeInsightsCard
 import com.dime.tracker.ui.dime.appFont
 import com.dime.tracker.ui.dime.DimeAlertDialog
@@ -124,8 +129,8 @@ fun BudgetsScreen(
     settings: AppSettings,
     onSaveBudget: (Budget) -> Unit,
     onDeleteBudget: (Long) -> Unit,
-    onSaveDebt: (Debt, Boolean, Long?) -> Unit,
-    onRecordDebtPayment: (Debt, Double, Boolean, Long?) -> Unit,
+    onSaveDebt: (Debt, Boolean, Long?, Boolean) -> Unit,
+    onRecordDebtPayment: (Debt, Double, Boolean, Long?, Boolean) -> Unit,
     onReopenDebt: (Debt) -> Unit,
     onDeleteDebt: (Long, Boolean) -> Unit,
     goals: List<com.dime.tracker.data.Goal> = emptyList(),
@@ -145,8 +150,20 @@ fun BudgetsScreen(
     onConsumeNewBudgetSignal: () -> Unit = {},
     onCreateCategory: (Category, (Long) -> Unit) -> Unit = { _, _ -> },
     today: LocalDate = LocalDate.now(),
+    /** The account the user logged with last: where money pickers start. */
+    lastUsedAccountId: Long? = null,
+    /** The account a debt's money came from or went into, as recorded; null when it wasn't recorded to one. */
+    debtOriginOf: (Debt) -> com.dime.tracker.DebtOrigin? = { null },
+    /** Changes that account after the debt was recorded; the last value is whether a managed account it's owed to gave the money. */
+    onSetDebtAccount: (Debt, Long?, Boolean) -> Unit = { _, _, _ -> },
+    /** Takes money from a held account into one of the user's own, as a debt to it. */
+    onBorrowFromAccount: (com.dime.tracker.data.Account, Double, Long, String) -> Unit = { _, _, _, _ -> },
     modifier: Modifier = Modifier
-) = androidx.compose.runtime.CompositionLocalProvider(LocalPlanAccounts provides accounts) {
+) = androidx.compose.runtime.CompositionLocalProvider(
+    LocalPlanAccounts provides accounts,
+    com.dime.tracker.ui.dime.LocalMoneyFormat provides { amount: Double -> DimeAnalytics.formatCurrency(amount, settings.currency) },
+    LocalLastAccountId provides lastUsedAccountId?.takeIf { id -> accounts.any { it.id == id } }
+) {
     var activeSection by rememberSaveable { mutableStateOf(PlanSection.BUDGETS) }
     var debtFilter by rememberSaveable { mutableStateOf(DebtFilter.OWED_TO_ME) }
     var newGoalSignal by remember { mutableIntStateOf(0) }
@@ -214,7 +231,8 @@ fun BudgetsScreen(
             limitAmount = 0.0,
             period = inherited?.period ?: BudgetPeriod.MONTHLY,
             cycleAnchor = inherited?.cycleAnchor ?: BudgetCycleAnchor.STARTS_ON,
-            cycleDay = inherited?.cycleDay
+            cycleDay = inherited?.cycleDay,
+            customStartEpochDay = inherited?.customStartEpochDay
         )
         showBudgetDialog = true
     }
@@ -247,44 +265,49 @@ fun BudgetsScreen(
         showDebtEditor = true
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(BaryaTheme.colors.primaryBackground)
-    ) {
-        // Budgets, Debts and Goals, and adding one
+    com.dime.tracker.ui.dime.HeaderPage(modifier, header = {
+        // The choices in their capsule on the left, "+ New" on the right. On a narrow phone the choices share the
+        // width left over, so each still reads in full.
+        val narrow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 380
+        val newLabel = when (activeSection) { PlanSection.BUDGETS -> "New Budget"; PlanSection.DEBTS -> "New Debt"; PlanSection.GOALS -> "New Goal" }
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp).heightIn(min = 44.dp)
         ) {
-            com.dime.tracker.ui.dime.GlassSegmentedPicker(
-                activeSection, PlanSection.entries.map { it to it.label }, { activeSection = it },
-                modifier = Modifier.weight(1f, fill = false).padding(end = 12.dp), segmentPadding = 14.dp
-            )
-
-            DimeGlassCircleButton(
-                iconRes = R.drawable.ic_plus,
-                contentDescription = when (activeSection) { PlanSection.BUDGETS -> "New budget"; PlanSection.DEBTS -> "New debt"; PlanSection.GOALS -> "New goal" },
-                onClick = {
-                    if (activeSection == PlanSection.BUDGETS) {
-                        openNewBudget()
-                    } else if (activeSection == PlanSection.GOALS) {
-                        newGoalSignal++
-                    } else {
-                        val defaultDir = if (debtFilter == DebtFilter.I_OWE) {
-                            DebtDirection.I_OWE
-                        } else {
-                            DebtDirection.OWED_TO_ME
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                com.dime.tracker.ui.dime.GlassSegmentedPicker(
+                    activeSection,
+                    PlanSection.entries.map { it to it.label },
+                    { activeSection = it },
+                    modifier = if (narrow) Modifier.fillMaxWidth() else Modifier,
+                    segmentPadding = if (narrow) 6.dp else 16.dp,
+                    fill = narrow,
+                )
+            }
+            val addPress = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .height(44.dp)
+                    .dimePressableScale(addPress, 0.93f)
+                    .glass(CircleShape)
+                    .clip(CircleShape)
+                    .clickable(addPress, androidx.compose.foundation.LocalIndication.current, role = Role.Button, onClickLabel = newLabel) {
+                        when (activeSection) {
+                            PlanSection.BUDGETS -> openNewBudget()
+                            PlanSection.GOALS -> newGoalSignal++
+                            PlanSection.DEBTS -> openNewDebt(if (debtFilter == DebtFilter.I_OWE) DebtDirection.I_OWE else DebtDirection.OWED_TO_ME)
                         }
-                        openNewDebt(defaultDir)
                     }
-                }
-            )
+                    .padding(start = 14.dp, end = 16.dp)
+            ) {
+                Icon(painterResource(R.drawable.ic_sf_plus), null, tint = BaryaTheme.colors.primaryText, modifier = Modifier.size(15.dp))
+                Text("New", style = appFont(15, FontWeight.SemiBold), color = BaryaTheme.colors.primaryText, maxLines = 1)
+            }
         }
-
+    }) {
         androidx.compose.animation.Crossfade(targetState = activeSection, animationSpec = androidx.compose.animation.core.tween(220), label = "planSection") { shownSection ->
         if (shownSection == PlanSection.GOALS) {
             GoalsContent(
@@ -341,6 +364,9 @@ fun BudgetsScreen(
         }
     }
 
+    fun owedTo(accountId: Long): Double =
+        debts.filter { it.managedAccountId == accountId && it.direction == DebtDirection.I_OWE }.sumOf { it.remainingAmount }
+
     if (showAccounts) {
         AccountsSheet(
             accounts = accounts,
@@ -351,7 +377,8 @@ fun BudgetsScreen(
             onDismiss = { showAccounts = false },
             onEdit = { editingAccount = it },
             onMoveMoney = { movingMoney = true },
-            onUndoTransfer = onUndoTransfer
+            onUndoTransfer = onUndoTransfer,
+            onToggleIncluded = { onSaveAccount(it.copy(included = !it.included)) }
         )
     }
 
@@ -361,9 +388,10 @@ fun BudgetsScreen(
             accounts,
             currency.symbol,
             money = { DimeAnalytics.formatCurrency(it, currency) },
-            onDismiss = { movingMoney = false }
-        ) { from, to, amount ->
-            onMoveMoney(from.id, to.id, amount)
+            onDismiss = { movingMoney = false },
+            owedTo = ::owedTo
+        ) { from, to, amount, asDebt ->
+            if (asDebt) onBorrowFromAccount(from, amount, to.id, "") else onMoveMoney(from.id, to.id, amount)
             movingMoney = false
             // Back to the page, where the confirmation and its Undo show.
             showAccounts = false
@@ -376,6 +404,8 @@ fun BudgetsScreen(
             currencySymbol = currency.symbol,
             customTypes = accounts.map { it.type }.filter { it.source == null },
             onDismiss = { editingAccount = null },
+            budgetsOnIt = allBudgets.count { it.sourceAccountId == account.id && account.id != 0L },
+            owedToIt = owedTo(account.id),
             onSave = { onSaveAccount(it); editingAccount = null },
             onDelete = if (account.id != 0L) ({ onDeleteAccount(account.id); editingAccount = null }) else null
         )
@@ -404,13 +434,21 @@ fun BudgetsScreen(
     }
 
     if (showDebtEditor && editingDebt != null) {
+        val origin = remember(editingDebt) { editingDebt?.takeIf { it.id != 0L }?.let(debtOriginOf) }
         DebtEditorDialog(
             initial = editingDebt!!,
             existingPeople = existingPeople,
             currencySymbol = currency.symbol,
             onDismiss = { showDebtEditor = false },
-            onSave = { updated, alsoLog, accountId ->
-                onSaveDebt(updated, alsoLog, accountId)
+            origin = origin,
+            onSave = { updated, alsoLog, accountId, managedSide, newOrigin, deducted ->
+                val before = editingDebt!!
+                onSaveDebt(updated, alsoLog, accountId, managedSide)
+                // What left a managed account follows the amount owed to it.
+                val resized = updated.managedAccountId != null && origin?.spent != true && updated.totalAmount != before.totalAmount
+                if (updated.id != 0L && (newOrigin != origin?.accountId || deducted != (origin?.transferFrom != null) || resized)) {
+                    onSetDebtAccount(updated, newOrigin, deducted)
+                }
                 showDebtEditor = false
             },
             onDelete = if (editingDebt!!.id != 0L) {
@@ -438,11 +476,11 @@ fun BudgetsScreen(
             prefillFull = paymentPrefillFull,
             currency = currency,
             onDismiss = { paymentTargetDebt = null },
-            onConfirm = { amount, alsoLog, accountId ->
+            onConfirm = { amount, alsoLog, accountId, returned ->
                 val target = paymentTargetDebt
                 paymentTargetDebt = null
                 if (target != null) {
-                    onRecordDebtPayment(target, amount, alsoLog, accountId)
+                    onRecordDebtPayment(target, amount, alsoLog, accountId, returned)
                 }
             }
         )
@@ -470,7 +508,7 @@ private fun BudgetsContent(
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
-            top = 4.dp,
+            top = com.dime.tracker.ui.dime.LocalHeaderInset.current,
             bottom = com.dime.tracker.ui.dime.tabBarClearance()
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -527,7 +565,7 @@ private fun BudgetsContent(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = if (overallBudgetStatus.daysRemainingInPeriod == 1) "Last day" else "${overallBudgetStatus.daysRemainingInPeriod} days left",
+                                text = if (overallBudgetStatus.notStarted) "Starts ${overallBudgetStatus.cycleStart.format(DEBT_SHORT_DATE_FMT)}" else if (overallBudgetStatus.daysRemainingInPeriod == 1) "Last day" else "${overallBudgetStatus.daysRemainingInPeriod} days left",
                                 style = appFont(15, FontWeight.Medium),
                                 color = BaryaTheme.colors.subtitleText
                             )
@@ -657,7 +695,7 @@ private fun DebtsContent(
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
-            top = 4.dp,
+            top = com.dime.tracker.ui.dime.LocalHeaderInset.current,
             bottom = com.dime.tracker.ui.dime.tabBarClearance()
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -794,9 +832,9 @@ private fun DebtsContent(
         if (filteredDebts.isEmpty()) {
             item(key = "debt_filter_empty", contentType = "empty") {
                 val emptyMsg = when (selectedFilter) {
-                    DebtFilter.OWED_TO_ME -> "Nobody owes you right now"
-                    DebtFilter.I_OWE -> "You don't owe anyone right now"
-                    DebtFilter.SETTLED -> "No settled debts yet"
+                    DebtFilter.OWED_TO_ME -> "No outstanding receivables"
+                    DebtFilter.I_OWE -> "No outstanding debts"
+                    DebtFilter.SETTLED -> "No settled debts"
                 }
                 DimeEmptyState(
                     iconRes = R.drawable.ic_sf_debt,
@@ -978,7 +1016,7 @@ private fun DebtItemCard(
                 } else if (debt.paidAmount > 0.005) {
                     "$paidStr paid so far"
                 } else {
-                    "No payments yet"
+                    "No payments recorded"
                 },
                 style = appFont(15, FontWeight.Medium),
                 color = BaryaTheme.colors.subtitleText,
@@ -1005,11 +1043,20 @@ private fun DebtEditorDialog(
     existingPeople: List<String>,
     currencySymbol: String,
     onDismiss: () -> Unit,
-    onSave: (Debt, Boolean, Long?) -> Unit,
+    /** Where an existing debt's money came from or went into, as recorded. */
+    origin: com.dime.tracker.DebtOrigin? = null,
+    /** The debt, whether to log its money, on which account, and whether a managed account's side still moves; then where an existing debt's money went and whether it left the managed account. */
+    onSave: (Debt, Boolean, Long?, Boolean, Long?, Boolean) -> Unit,
     onDelete: ((Boolean) -> Unit)?
 ) {
     val colors = BaryaTheme.colors
     val isNew = initial.id == 0L
+    val originAccountId = origin?.accountId
+    var originAccount by remember(initial) { mutableStateOf(originAccountId) }
+    // Money borrowed from a managed account and logged nowhere else can still leave it; what's repaid can still return.
+    var originDeducted by remember(initial) { mutableStateOf(origin?.transferFrom != null) }
+    var managedSide by remember(initial) { mutableStateOf(true) }
+    var borrowFrom by remember(initial) { mutableStateOf<Long?>(null) }
 
     var direction by remember(initial) { mutableStateOf(initial.direction) }
     var personName by remember(initial) { mutableStateOf(initial.personName) }
@@ -1029,9 +1076,26 @@ private fun DebtEditorDialog(
     }
     var alsoLogTransaction by remember { mutableStateOf(false) }
     val debtAccounts = LocalPlanAccounts.current
-    var accountId by remember { mutableStateOf(debtAccounts.firstOrNull()?.id) }
+    // Starts on the account used last, as a new entry does.
+    val lastAccountId = LocalLastAccountId.current
+    // A debt to a managed account isn't repaid out of that same account.
+    var accountId by remember {
+        mutableStateOf(
+            lastAccountId?.takeIf { it != initial.managedAccountId }
+                ?: debtAccounts.firstOrNull { it.id != initial.managedAccountId }?.id
+        )
+    }
     var showDueDatePicker by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+
+    // A new debt can be to a managed account: picked, or typed by its name. An existing one keeps its link.
+    val lenders = if (isNew && direction == DebtDirection.I_OWE) debtAccounts.filter { it.isHeld } else emptyList()
+    val picked = lenders.firstOrNull { it.id == borrowFrom }
+    val managed = if (isNew) picked ?: lenders.firstOrNull { it.name.equals(personName.trim(), ignoreCase = true) }
+    else debtAccounts.firstOrNull { it.id == initial.managedAccountId }
+    val people = remember(existingPeople, debtAccounts) {
+        existingPeople.filter { person -> debtAccounts.none { it.isHeld && it.name.equals(person, ignoreCase = true) } }
+    }
 
     val parsedTotal = DimeAnalytics.parseAmountInput(totalAmountText) ?: 0.0
     val parsedPaid = (DimeAnalytics.parseAmountInput(paidAmountText) ?: 0.0).coerceIn(0.0, parsedTotal.coerceAtLeast(0.0))
@@ -1040,7 +1104,8 @@ private fun DebtEditorDialog(
     val lendingOverdraft = isNew && direction == DebtDirection.OWED_TO_ME &&
         selectedAccount != null && selectedAccount.type.source != com.dime.tracker.model.MoneySource.CREDIT_CARD &&
         parsedTotal > selectedAccount.balance + 0.005
-    val canSave = personName.trim().isNotEmpty() && parsedTotal > 0.0
+    val canSave = (picked != null || personName.trim().isNotEmpty()) && parsedTotal > 0.0
+    fun amountText(amount: Double) = currencySymbol + DimeAnalytics.groupThousands(DimeAnalytics.amountInputText(amount))
 
     DimeAlertDialog(
         onDismissRequest = onDismiss,
@@ -1064,19 +1129,23 @@ private fun DebtEditorDialog(
                 com.dime.tracker.ui.dime.AmountField("Total Amount", totalAmountText, currencySymbol, { totalAmountText = it })
 
                 com.dime.tracker.ui.dime.FormCard {
-                    com.dime.tracker.ui.dime.TextRow(
+                    if (lenders.isNotEmpty()) {
+                        com.dime.tracker.ui.dime.AccountDropdown("Borrow From", lenders, borrowFrom, none = "Someone Else") { borrowFrom = it }
+                        com.dime.tracker.ui.dime.FormDivider()
+                    }
+                    if (picked == null) com.dime.tracker.ui.dime.TextRow(
                         if (direction == DebtDirection.OWED_TO_ME) "Who Owes You" else "Who You Owe",
                         personName, { if (it.length <= 50) personName = it }, "Name"
                     )
-                    if (isNew && existingPeople.isNotEmpty() && existingPeople.none { it.equals(personName, ignoreCase = true) }) {
+                    if (picked == null && isNew && people.isNotEmpty() && people.none { it.equals(personName, ignoreCase = true) }) {
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            existingPeople.forEach { person -> DimeChoicePill(label = person, isSelected = false, onClick = { personName = person }) }
+                            people.forEach { person -> DimeChoicePill(label = person, isSelected = false, onClick = { personName = person }) }
                         }
                     }
-                    com.dime.tracker.ui.dime.FormDivider()
+                    if (picked == null) com.dime.tracker.ui.dime.FormDivider()
                     com.dime.tracker.ui.dime.TextRow(
                         "What For", note, { if (it.length <= 80) note = it }, "Optional",
                         keyboardOptions = KeyboardOptions(imeAction = if (isNew) androidx.compose.ui.text.input.ImeAction.Done else androidx.compose.ui.text.input.ImeAction.Next)
@@ -1090,10 +1159,43 @@ private fun DebtEditorDialog(
                     }
                 }
 
+                // An existing debt: where its money came from (lent) or went into (borrowed) can still be changed.
+                if (!isNew && debtAccounts.isNotEmpty()) {
+                    com.dime.tracker.ui.dime.FormCard {
+                        DebtAccountPicker(
+                            when {
+                                direction == DebtDirection.OWED_TO_ME -> "Lent From"
+                                origin?.spent == true -> "Paid From"
+                                else -> "Received Into"
+                            },
+                            // Money borrowed from a managed account can't have gone into that same account.
+                            if (origin?.spent == true) debtAccounts else debtAccounts.filter { it.id != initial.managedAccountId },
+                            originAccount
+                        ) { if (it != null || managed != null || origin?.transferFrom == null) originAccount = it }
+                        if (managed != null && origin?.spent != true && originAccount == null) {
+                            com.dime.tracker.ui.dime.FormDivider()
+                            com.dime.tracker.ui.dime.SwitchRow("Deduct from ${managed.name}", originDeducted) { originDeducted = it }
+                        }
+                    }
+                    val chosen = debtAccounts.firstOrNull { it.id == originAccount }
+                    if (originAccount != originAccountId && (chosen != null || origin?.spent == true)) com.dime.tracker.ui.dime.FormNote(
+                        when {
+                            origin?.spent == true && chosen?.isHeld == true -> "The original transaction will be moved to ${chosen.name}. Repayments will be returned there."
+                            origin?.spent == true && managed != null -> "The original transaction will be moved, so ${managed.name} no longer paid for it. Repayments will not be returned to ${managed.name}."
+                            origin?.spent != true && managed != null -> "The original amount will be transferred from ${managed.name} to this account."
+                            origin == null -> "The original amount will be recorded on this account."
+                            else -> "The original transaction will be moved to this account."
+                        }
+                    )
+                }
                 com.dime.tracker.ui.dime.FormCard {
                     if (isNew && debtAccounts.isNotEmpty()) {
-                        DebtAccountPicker(if (direction == DebtDirection.OWED_TO_ME) "Lent From" else "Received Into", debtAccounts, accountId) { accountId = it }
+                        DebtAccountPicker(if (direction == DebtDirection.OWED_TO_ME) "Lent From" else "Received Into", debtAccounts.filter { it.id != managed?.id }, accountId) { accountId = it }
                         com.dime.tracker.ui.dime.FormDivider()
+                        if (managed != null && selectedAccount == null) {
+                            com.dime.tracker.ui.dime.SwitchRow("Deduct from ${managed.name}", managedSide) { managedSide = it }
+                            com.dime.tracker.ui.dime.FormDivider()
+                        }
                     } else if (!isNew && debtAccounts.isNotEmpty() && kotlin.math.abs(paidDelta) > 0.005) {
                         val label = when {
                             paidDelta > 0.0 && direction == DebtDirection.OWED_TO_ME -> "Received Into"
@@ -1101,13 +1203,27 @@ private fun DebtEditorDialog(
                             direction == DebtDirection.OWED_TO_ME -> "Take Back From"
                             else -> "Put Back Into"
                         }
-                        DebtAccountPicker(label, debtAccounts, accountId) { accountId = it }
+                        DebtAccountPicker(label, debtAccounts.filter { it.id != initial.managedAccountId }, accountId) { accountId = it }
                         com.dime.tracker.ui.dime.FormDivider()
+                        if (managed != null && selectedAccount == null) {
+                            com.dime.tracker.ui.dime.SwitchRow(if (paidDelta > 0.0) "Return to ${managed.name}" else "Take Back from ${managed.name}", managedSide) { managedSide = it }
+                            com.dime.tracker.ui.dime.FormDivider()
+                        }
                     }
                     com.dime.tracker.ui.dime.DateRow("Due Date", dueEpochDay?.let(LocalDate::ofEpochDay), onClick = { showDueDatePicker = true }, onClear = { dueEpochDay = null })
                     com.dime.tracker.ui.dime.FormDivider()
                     com.dime.tracker.ui.dime.EmojiRow(emoji, DimeColorPalette.debtEmojis) { emoji = it }
                 }
+                if (isNew && managed != null) com.dime.tracker.ui.dime.FormNote(
+                    when {
+                        selectedAccount != null -> "The amount will be transferred from ${managed.name} to ${selectedAccount.name}."
+                        managedSide -> "The amount will be deducted from ${managed.name}."
+                        else -> "Only the debt will be recorded. No balance will change."
+                    }
+                )
+                if (isNew && managed != null && (selectedAccount != null || managedSide) && DimeAnalytics.canHoldMoney(managed) &&
+                    parsedTotal > managed.balance + 0.005
+                ) com.dime.tracker.ui.dime.FormNote("${managed.name} only has ${amountText(managed.balance.coerceAtLeast(0.0))}.", error = true)
                 if (lendingOverdraft) {
                     com.dime.tracker.ui.dime.FormNote(
                         "This will bring ${selectedAccount?.name.orEmpty()} below ${currencySymbol}0.",
@@ -1168,7 +1284,8 @@ private fun DebtEditorDialog(
                     val isNowSettled = !isNew && (parsedTotal - parsedPaid) <= 0.005
                     onSave(
                         initial.copy(
-                            personName = personName.trim(),
+                            personName = picked?.name ?: personName.trim(),
+                            managedAccountId = if (isNew) managed?.id else initial.managedAccountId,
                             note = note.trim(),
                             emoji = emoji,
                             colorHex = colorHex,
@@ -1185,7 +1302,10 @@ private fun DebtEditorDialog(
                             }
                         ),
                         alsoLogTransaction || (isNew && accountId != null) || (!isNew && kotlin.math.abs(paidDelta) > 0.005 && accountId != null),
-                        accountId
+                        accountId,
+                        managed != null && selectedAccount == null && managedSide,
+                        originAccount,
+                        originAccount != null && origin?.transferFrom != null || originAccount == null && originDeducted
                     )
                 }
             ) {
@@ -1203,7 +1323,7 @@ private fun DebtEditorDialog(
         var removeLinked by remember { mutableStateOf(!initial.isSettled) }
         com.dime.tracker.ui.dime.DeleteDialog(
             title = "Delete Debt?",
-            message = "This can't be undone.",
+            message = "This action cannot be undone.",
             onDismiss = { confirmDelete = false },
             onDelete = { onDelete(removeLinked) },
             extra = {
@@ -1217,7 +1337,7 @@ private fun DebtEditorDialog(
                         .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
                     Text(
-                        "Also undo linked Log entries & account changes",
+                        "Also undo its loan entry, transfers and payments",
                         style = appFont(15, FontWeight.Medium),
                         color = colors.primaryText,
                         modifier = Modifier.weight(1f).padding(end = 12.dp)
@@ -1275,12 +1395,21 @@ private fun RecordDebtPaymentDialog(
     prefillFull: Boolean,
     currency: CurrencyOption,
     onDismiss: () -> Unit,
-    onConfirm: (Double, Boolean, Long?) -> Unit
+    /** The amount, whether to log it, on which account, and whether a managed account gets it back when it isn't logged. */
+    onConfirm: (Double, Boolean, Long?, Boolean) -> Unit
 ) {
-    val debtAccounts = LocalPlanAccounts.current
-    var accountId by remember { mutableStateOf(debtAccounts.firstOrNull()?.id) }
+    val allAccounts = LocalPlanAccounts.current
+    // Money owed to a managed account can't be repaid out of that same account.
+    val managedAccount = allAccounts.firstOrNull { it.id == debt.managedAccountId }
+    val debtAccounts = allAccounts.filter { it.id != managedAccount?.id }
+    val lastAccountId = LocalLastAccountId.current
+    var accountId by remember {
+        mutableStateOf(lastAccountId?.takeIf { id -> debtAccounts.any { it.id == id } } ?: debtAccounts.firstOrNull()?.id)
+    }
     val colors = BaryaTheme.colors
     val remaining = debt.remainingAmount
+    // A payment that isn't logged can still put the money back where it was borrowed from.
+    var returned by remember { mutableStateOf(true) }
 
     var amountText by remember(debt, prefillFull) {
         mutableStateOf(if (prefillFull) DimeAnalytics.amountInputText(remaining) else "")
@@ -1331,7 +1460,26 @@ private fun RecordDebtPaymentDialog(
                     )
                 }
 
-                if (debtAccounts.isNotEmpty()) DebtAccountPicker(if (debt.direction == DebtDirection.OWED_TO_ME) "Received Into" else "Paid From", debtAccounts, accountId) { accountId = it }
+                if (debtAccounts.isNotEmpty() || managedAccount != null) {
+                    com.dime.tracker.ui.dime.FormCard {
+                        DebtAccountPicker(if (debt.direction == DebtDirection.OWED_TO_ME) "Received Into" else "Paid From", debtAccounts, accountId) { accountId = it }
+                        if (managedAccount != null && accountId == null) {
+                            com.dime.tracker.ui.dime.FormDivider()
+                            com.dime.tracker.ui.dime.SwitchRow("Return to ${managedAccount.name}", returned) { returned = it }
+                        }
+                    }
+                    // Paying a debt back can overdraw the account it comes from, as lending can.
+                    val from = debtAccounts.firstOrNull { it.id == accountId }
+                    if (debt.direction == DebtDirection.I_OWE && from != null && DimeAnalytics.canHoldMoney(from) &&
+                        parsed.coerceAtMost(remaining) > from.balance + 0.005
+                    ) {
+                        com.dime.tracker.ui.dime.FormNote("This will bring ${from.name} below ${currency.symbol}0.", error = true)
+                    }
+                    if (managedAccount != null) com.dime.tracker.ui.dime.FormNote(
+                        if (from != null || returned) "The payment will be returned to ${managedAccount.name}."
+                        else "Only the debt will be updated. No balance will change."
+                    )
+                }
                 else Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = colors.primaryText.copy(alpha = 0.06f),
@@ -1375,7 +1523,7 @@ private fun RecordDebtPaymentDialog(
         confirmButton = {
             DimeTextButton(
                 enabled = valid,
-                onClick = { onConfirm(parsed.coerceAtMost(remaining), alsoLogTransaction || accountId != null, accountId) }
+                onClick = { onConfirm(parsed.coerceAtMost(remaining), alsoLogTransaction || accountId != null, accountId, managedAccount != null && accountId == null && returned) }
             ) {
                 Text(if (parsed >= remaining - 0.005) "Mark Settled" else "Record")
             }
@@ -1445,7 +1593,7 @@ private fun BudgetCategoryTile(
         Spacer(modifier = Modifier.height(2.dp))
 
         Text(
-            text = if (status.isOverBudget) "over $limitStr" else "left of $limitStr",
+            text = if (status.notStarted) "starts ${status.cycleStart.format(DEBT_SHORT_DATE_FMT)}" else if (status.isOverBudget) "over $limitStr" else "left of $limitStr",
             style = appFont(15, FontWeight.Medium),
             color = BaryaTheme.colors.subtitleText,
             maxLines = 1,
@@ -1576,19 +1724,29 @@ private fun BudgetEditorDialog(
         BudgetPeriod.CUSTOM -> customLengthDays
         BudgetPeriod.DAILY, BudgetPeriod.YEARLY -> null
     }
-    val previewCycle = remember(period, cycleAnchor, activeCycleDay, today, startWeekOnMonday, customStart) {
-        DimeAnalytics.budgetCycleRange(
-            period = period,
-            cycleAnchor = cycleAnchor,
-            cycleDay = activeCycleDay,
-            referenceDate = today,
-            startWeekOnMonday = startWeekOnMonday,
-            customStartEpochDay = customStart.toEpochDay()
-        )
-    }
+    fun cycleOn(date: LocalDate) = DimeAnalytics.budgetCycleRange(
+        period = period,
+        cycleAnchor = cycleAnchor,
+        cycleDay = activeCycleDay,
+        referenceDate = date,
+        startWeekOnMonday = startWeekOnMonday,
+        customStartEpochDay = customStart.toEpochDay().takeIf { period == BudgetPeriod.CUSTOM }
+    )
+    // A budget starting on a day can begin with the cycle already running, or wait for the next one.
+    val picksFirstCycle = cycleAnchor == BudgetCycleAnchor.STARTS_ON && (period == BudgetPeriod.WEEKLY || period == BudgetPeriod.MONTHLY)
+    val currentCycle = cycleOn(today)
+    val nextCycle = cycleOn(currentCycle.second.plusDays(1))
+    // Null until chosen: a day still ahead in this month or week means the coming one.
+    var waitsForNext by remember(initial) { mutableStateOf<Boolean?>((initial.customStartEpochDay ?: Long.MIN_VALUE) > today.toEpochDay()) }
+    val nextIsThisPeriod = if (period == BudgetPeriod.WEEKLY) {
+        !nextCycle.first.isAfter(DimeAnalytics.budgetCycleRange(BudgetPeriod.WEEKLY, referenceDate = today, startWeekOnMonday = startWeekOnMonday).second)
+    } else java.time.YearMonth.from(nextCycle.first) == java.time.YearMonth.from(today)
+    val startsNext = picksFirstCycle && (waitsForNext ?: nextIsThisPeriod)
+    val previewCycle = if (startsNext) nextCycle else currentCycle
     val previewRangeLabel = remember(previewCycle) {
         DimeAnalytics.formatCycleRange(previewCycle.first, previewCycle.second)
     }
+    val startsLater = previewCycle.first.isAfter(today)
     val previewDaysLeft = remember(previewCycle, today) {
         max(1, ChronoUnit.DAYS.between(today, previewCycle.second).toInt() + 1)
     }
@@ -1666,8 +1824,13 @@ private fun BudgetEditorDialog(
 
                 val pickedCategory = expenseCategories.firstOrNull { it.id == selectedCategoryId }
                 com.dime.tracker.ui.dime.FormCard {
-                    com.dime.tracker.ui.dime.DropdownRow("Category", pickedCategory?.let { "${it.emoji} ${it.name}" } ?: "Overall") { close ->
-                        com.dime.tracker.ui.dime.GlassPopoverRow("Overall", selected = selectedCategoryId == null, onClick = {
+                    com.dime.tracker.ui.dime.DropdownRow("Category", pickedCategory?.let { "${it.emoji} ${it.name}" } ?: "📊 Overall") { close ->
+                        com.dime.tracker.ui.dime.GlassPopoverRow(
+                            "New Category",
+                            onClick = { close(); newCategory = true },
+                            icon = { com.dime.tracker.ui.dime.PopoverIcon(R.drawable.ic_sf_plus) }
+                        )
+                        com.dime.tracker.ui.dime.GlassPopoverRow("📊 Overall", selected = selectedCategoryId == null, onClick = {
                             close()
                             takenCategoryHint = hasOverallBudget
                             if (!hasOverallBudget) selectedCategoryId = null
@@ -1679,11 +1842,6 @@ private fun BudgetEditorDialog(
                                 if (!takenCategoryHint) selectedCategoryId = cat.id
                             })
                         }
-                        com.dime.tracker.ui.dime.GlassPopoverRow(
-                            "New Category",
-                            onClick = { close(); newCategory = true },
-                            icon = { com.dime.tracker.ui.dime.PopoverIcon(R.drawable.ic_sf_plus) }
-                        )
                     }
                     if (planAccounts.isNotEmpty()) {
                         com.dime.tracker.ui.dime.FormDivider()
@@ -1698,14 +1856,14 @@ private fun BudgetEditorDialog(
                 com.dime.tracker.ui.dime.FormCard {
                     com.dime.tracker.ui.dime.DropdownRow("Time Frame", period.label) { close ->
                         BudgetPeriod.entries.forEach { p ->
-                            com.dime.tracker.ui.dime.GlassPopoverRow(p.label, selected = p == period, onClick = { close(); period = p })
+                            com.dime.tracker.ui.dime.GlassPopoverRow(p.label, selected = p == period, onClick = { close(); period = p; waitsForNext = null })
                         }
                     }
                     if (cycles) {
                         com.dime.tracker.ui.dime.FormDivider()
                         com.dime.tracker.ui.dime.DropdownRow("Cycle", cycleAnchor.label) { close ->
                             BudgetCycleAnchor.entries.forEach { a ->
-                                com.dime.tracker.ui.dime.GlassPopoverRow(a.label, selected = a == cycleAnchor, onClick = { close(); cycleAnchor = a })
+                                com.dime.tracker.ui.dime.GlassPopoverRow(a.label, selected = a == cycleAnchor, onClick = { close(); cycleAnchor = a; waitsForNext = null })
                             }
                         }
                         com.dime.tracker.ui.dime.FormDivider()
@@ -1714,12 +1872,23 @@ private fun BudgetEditorDialog(
                         fun name(day: DayOfWeek) = day.getDisplayName(JavaTextStyle.FULL, Locale.US)
                         com.dime.tracker.ui.dime.DropdownRow("Day", name(DayOfWeek.of(weeklyDay.coerceIn(1, 7)))) { close ->
                             orderedWeekdays.forEach { d ->
-                                com.dime.tracker.ui.dime.GlassPopoverRow(name(d), selected = d.value == weeklyDay, onClick = { close(); weeklyDay = d.value })
+                                com.dime.tracker.ui.dime.GlassPopoverRow(name(d), selected = d.value == weeklyDay, onClick = { close(); weeklyDay = d.value; waitsForNext = null })
                             }
                         }
                     } else if (period == BudgetPeriod.MONTHLY) {
                         com.dime.tracker.ui.dime.DropdownRow("Day", "The ${DimeAnalytics.formatOrdinalDay(monthlyDay)}") { close ->
-                            com.dime.tracker.ui.dime.MonthDayGrid(monthlyDay) { close(); monthlyDay = it }
+                            com.dime.tracker.ui.dime.MonthDayGrid(monthlyDay) { close(); monthlyDay = it; waitsForNext = null }
+                        }
+                    }
+                    if (picksFirstCycle) {
+                        com.dime.tracker.ui.dime.FormDivider()
+                        com.dime.tracker.ui.dime.DropdownRow("First Cycle", previewRangeLabel) { close ->
+                            listOf(false to currentCycle, true to nextCycle).forEach { (next, cycle) ->
+                                com.dime.tracker.ui.dime.GlassPopoverRow(
+                                    DimeAnalytics.formatCycleRange(cycle.first, cycle.second), selected = next == startsNext,
+                                    detail = if (next) "Starts later" else "Current", onClick = { close(); waitsForNext = next }
+                                )
+                            }
                         }
                     } else if (period == BudgetPeriod.CUSTOM) {
                         com.dime.tracker.ui.dime.FormDivider()
@@ -1730,7 +1899,8 @@ private fun BudgetEditorDialog(
                 }
                 com.dime.tracker.ui.dime.FormNote(
                     buildString {
-                        append("Now: $previewRangeLabel · $previewDaysLeft ${if (previewDaysLeft == 1) "day" else "days"} left.")
+                        if (startsLater) append("Starts ${previewCycle.first.format(DEBT_SHORT_DATE_FMT)}. Spending before then won't count.")
+                        else append("Now: $previewRangeLabel · $previewDaysLeft ${if (previewDaysLeft == 1) "day" else "days"} left.")
                         if (period == BudgetPeriod.CUSTOM) append(" Then a new $customLengthDays-day cycle starts.")
                         if (period == BudgetPeriod.MONTHLY && monthlyDay >= 29) append(" Shorter months use their last day.")
                         if (cycles && cycleAnchor != initial.cycleAnchor) append(" Changing the cycle changes which dates count.")
@@ -1757,7 +1927,7 @@ private fun BudgetEditorDialog(
                             cycleDay = activeCycleDay,
                             customStartEpochDay = if (period == BudgetPeriod.CUSTOM) {
                                 customStart.toEpochDay()
-                            } else null
+                            } else if (startsNext) nextCycle.first.toEpochDay() else null
                         )
                     )
                 }
@@ -1773,7 +1943,7 @@ private fun BudgetEditorDialog(
     )
 
     if (confirmDelete && onDelete != null) {
-        com.dime.tracker.ui.dime.DeleteDialog("Delete Budget?", "This can't be undone.", onDismiss = { confirmDelete = false }, onDelete = onDelete)
+        com.dime.tracker.ui.dime.DeleteDialog("Delete Budget?", "This action cannot be undone.", onDismiss = { confirmDelete = false }, onDelete = onDelete)
     }
 
     if (newCategory) NewCategoryDialog(
@@ -1793,6 +1963,7 @@ private fun BudgetEditorDialog(
 }
 
 /** The user's accounts, for showing and picking where a budget's money comes from. */
+internal val LocalLastAccountId = androidx.compose.runtime.staticCompositionLocalOf<Long?> { null }
 internal val LocalPlanAccounts = androidx.compose.runtime.staticCompositionLocalOf<List<com.dime.tracker.data.Account>> { emptyList() }
 
 /**
@@ -1819,10 +1990,10 @@ internal fun CardChip(label: String, background: Color, content: Color, onClick:
 }
 
 /**
- * Which account a debt's money leaves or lands in; picking one logs it there. "Don't Log" records only the
+ * Which account a debt's money leaves or lands in; picking one logs it there. "No Account" records only the
  * debt, for money that moved before the accounts' balances were set (logging it would count it twice).
  */
 @Composable
-private fun DebtAccountPicker(label: String, accounts: List<com.dime.tracker.data.Account>, selected: Long?, onSelect: (Long?) -> Unit) {
-    com.dime.tracker.ui.dime.AccountDropdown(label, accounts, selected, none = "Don't Log", onSelect = onSelect)
+internal fun DebtAccountPicker(label: String, accounts: List<com.dime.tracker.data.Account>, selected: Long?, onSelect: (Long?) -> Unit) {
+    com.dime.tracker.ui.dime.AccountDropdown(label, accounts, selected, noneDetail = "Debt only", onSelect = onSelect)
 }

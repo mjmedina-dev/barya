@@ -5,6 +5,9 @@ import com.dime.tracker.model.AppSettings
 import com.dime.tracker.model.Budget
 import com.dime.tracker.model.Category
 import com.dime.tracker.model.Debt
+import com.dime.tracker.model.DebtLedger
+import com.dime.tracker.model.Ledger
+import com.dime.tracker.model.LedgerChange
 import com.dime.tracker.model.DimeAnalytics
 import com.dime.tracker.model.RepeatCycle
 import com.dime.tracker.model.Transaction
@@ -46,6 +49,8 @@ interface BaryaRepository {
     fun saveBudget(budget: Budget)
     fun deleteBudget(budgetId: Long)
     fun saveDebt(debt: Debt)
+    /** Saves a debt and its linked entries and transfers in one step. */
+    fun applyLedger(change: LedgerChange) = Unit
     fun deleteDebt(debtId: Long)
     fun clearAllData()
     fun updateSettings(transform: (AppSettings) -> AppSettings)
@@ -53,8 +58,12 @@ interface BaryaRepository {
     /** [Account.balance] is the balance as shown on [today]; it's stored as the starting balance that leads to it. */
     fun saveAccount(account: Account, today: LocalDate)
     fun deleteAccount(accountId: Long)
-    /** The first launch's accounts and overall budget (null: none), saved in one step. */
-    fun saveStartingSetup(accounts: List<Account>, budget: Budget?)
+    /**
+     * The first launch's accounts and overall budget (null: none), saved in one step. [replacing] are the accounts an
+     * earlier pass of setup saved, taken out first: going back and continuing again doesn't add them twice.
+     * [onSaved] gets the new accounts' ids on the main thread.
+     */
+    fun saveStartingSetup(accounts: List<Account>, budget: Budget?, replacing: List<Long> = emptyList(), onSaved: (List<Long>) -> Unit = {})
     /** Moves money between two accounts as one transfer; [onMoved] gets it on the main thread, for Undo. */
     fun moveMoney(fromAccountId: Long, toAccountId: Long, amount: Double, today: LocalDate, onMoved: (Transfer) -> Unit = {})
     /** Deleting a transfer moves the money back. */
@@ -118,6 +127,10 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
     /** The day the loaded lists last had that day's recurring entries added. Declared before [init] starts loading. */
     @Volatile private var loadedDay: LocalDate? = null
 
+    private companion object {
+        const val KEY_DEBTS_LINKED = "debts_linked"
+    }
+
     init {
         refreshAll()
         // A PIN an old version saved as typed is hashed here, off the main thread.
@@ -136,6 +149,7 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
         val today = LocalDate.now()
         val charged = db.materializeDueRecurring(today)
         loadedDay = today
+        linkOlderDebts()
         _categories.value = db.getAllCategories()
         _transactions.value = db.getAllTransactions()
         _budgets.value = db.getAllBudgets()
@@ -282,6 +296,41 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
         }
     }
 
+    override fun applyLedger(change: LedgerChange) {
+        if (change.isEmpty) return
+        ioScope.launch {
+            // New entries go first in their day, as in saveTransaction, and in the order given.
+            val latest = HashMap<Long, Long>()
+            val entries = change.transactions.map { tx ->
+                if (tx.id != 0L) return@map tx
+                val last = latest[tx.dateEpochDay]
+                    ?: _transactions.value.filter { it.dateEpochDay == tx.dateEpochDay }.maxOfOrNull { it.createdAtMillis } ?: 0L
+                val at = maxOf(tx.createdAtMillis, last + 1)
+                latest[tx.dateEpochDay] = at
+                tx.copy(createdAtMillis = at)
+            }
+            db.applyLedger(change.copy(transactions = entries))
+            if (entries.any { it.repeatCycle != RepeatCycle.NONE }) db.materializeDueRecurring(LocalDate.now())
+            _debts.value = db.getAllDebts()
+            _transfers.value = db.getAllTransfers()
+            _transactions.value = db.getAllTransactions()
+            checkBudgets()
+            refreshWidgets()
+        }
+    }
+
+    /** Links debts recorded before entries were linked to them; once, and again after restoring such a backup. */
+    private fun linkOlderDebts() {
+        if (prefs.getBoolean(KEY_DEBTS_LINKED, false)) return
+        runCatching {
+            val change = DebtLedger.linkExisting(
+                Ledger(db.getAllDebts(), db.getAllTransactions(), db.getAllTransfers(), db.getAllCategories(), db.getAllAccounts())
+            )
+            if (!change.isEmpty) db.applyLedger(change)
+            prefs.edit().putBoolean(KEY_DEBTS_LINKED, true).apply()
+        }
+    }
+
     override fun deleteDebt(debtId: Long) {
         ioScope.launch {
             db.deleteDebt(debtId)
@@ -349,6 +398,8 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
             else DimeAnalytics.accountNetFlows(_transactions.value, today, _transfers.value)[account.id] ?: 0.0
             db.upsertAccount(account.copy(balance = DimeAnalytics.startingBalance(account.balance, flow)))
             _accounts.value = db.getAllAccounts()
+            // Hiding or showing an account changes what the widgets count.
+            refreshWidgets()
         }
     }
 
@@ -356,12 +407,19 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
         ioScope.launch {
             db.deleteAccount(accountId)
             _accounts.value = db.getAllAccounts()
+            // Budgets that counted only this account now count all of them.
+            _budgets.value = db.getAllBudgets()
+            // Debts owed to it are no longer tied to it.
+            _debts.value = db.getAllDebts()
+            refreshWidgets()
         }
     }
 
-    override fun saveStartingSetup(accounts: List<Account>, budget: Budget?) {
+    override fun saveStartingSetup(accounts: List<Account>, budget: Budget?, replacing: List<Long>, onSaved: (List<Long>) -> Unit) {
         ioScope.launch {
-            db.saveStartingSetup(accounts, budget)
+            replacing.forEach { db.deleteAccount(it) }
+            val ids = db.saveStartingSetup(accounts, budget)
+            withContext(Dispatchers.Main.immediate) { onSaved(ids) }
             _accounts.value = db.getAllAccounts()
             _budgets.value = db.getAllBudgets()
             refreshWidgets()
@@ -464,6 +522,8 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
         }
         SettingsStore.save(prefs, _settings.value)
         BaryaAlerts.clearAlertState(appContext)
+        // A backup from before entries were linked to their debts is linked now.
+        prefs.edit().putBoolean(KEY_DEBTS_LINKED, false).apply()
         reloadFromDbSync()
         snapshot.transactions.size
     }

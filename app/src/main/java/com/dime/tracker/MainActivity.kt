@@ -1,5 +1,9 @@
 package com.dime.tracker
 
+import com.dime.tracker.ui.dime.GlassPopoverMenu
+import com.dime.tracker.ui.dime.GlassPopoverRow
+import com.dime.tracker.ui.dime.PopoverIcon
+import androidx.compose.foundation.combinedClickable
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -17,6 +21,7 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -29,10 +34,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -120,12 +131,25 @@ class MainActivity : FragmentActivity() {
 
     override fun attachBaseContext(newBase: android.content.Context) {
         super.attachBaseContext(newBase)
-        com.dime.tracker.ui.fitScreenOverride(newBase)?.let(::applyOverrideConfiguration)
+        com.dime.tracker.ui.fitScreenOverride(newBase)?.let {
+            fitted = true
+            applyOverrideConfiguration(it)
+        }
+    }
+
+    /** Whether the pages are drawn smaller to fit, or with smaller text. That is worked out as the activity starts. */
+    private var fitted = false
+
+    /** Turning or resizing the window keeps the page, with whatever is being typed; only a changed fit starts it over. */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (fitted || com.dime.tracker.ui.fitScreenOverride(newConfig) != null) recreate()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (intent?.getBooleanExtra("seed", false) == true) viewModel.loadSampleData()
+        // Only on a fresh launch: rotating the screen mustn't reset the sample under the user's tests.
+        if (savedInstanceState == null && intent?.getBooleanExtra("seed", false) == true) viewModel.loadSampleData(intent.getIntExtra("seedDays", 120))
         requestHighRefreshRateDisplayMode()
         enableEdgeToEdge()
         // Rotation keeps the unlocked state; process death after auto-lock timeout re-locks.
@@ -317,10 +341,13 @@ private fun BaryaAppRoute(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val welcomeContext = LocalContext.current
     var welcome by rememberSaveable { mutableStateOf(false) }
+    // Until the database says whether this is a first launch, neither is shown, so the app doesn't flash up before the welcome.
+    var deciding by remember { mutableStateOf(!com.dime.tracker.ui.screens.WelcomeGate.isDone(welcomeContext)) }
     LaunchedEffect(Unit) {
-        if (kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.dime.tracker.ui.screens.WelcomeGate.takeFirstLaunch(welcomeContext) }) welcome = true
+        if (kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.dime.tracker.ui.screens.WelcomeGate.isFirstLaunch(welcomeContext) }) welcome = true
         // Debug builds: `--ez welcome true` shows the first launch again, for testing.
         if ((welcomeContext.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0 && (welcomeContext as? android.app.Activity)?.intent?.getBooleanExtra("welcome", false) == true) welcome = true
+        deciding = false
     }
 
     LaunchedEffect(uiState.settings.hasPasscode) {
@@ -332,7 +359,9 @@ private fun BaryaAppRoute(
         themeMode = uiState.settings.themeMode,
         appFont = uiState.settings.appFont
     ) {
-        BaryaAppScreen(
+        // Not under the welcome: taps on its empty parts would press the buttons behind it, and a screen reader would read them.
+        if (deciding && !welcome) Box(Modifier.fillMaxSize().background(BaryaTheme.colors.primaryBackground))
+        else if (!welcome) BaryaAppScreen(
             uiState = uiState,
             viewModel = viewModel,
             locked = locked,
@@ -343,7 +372,7 @@ private fun BaryaAppRoute(
             pendingShortcut = pendingShortcut,
             onShortcutConsumed = onShortcutConsumed
         )
-        // The first launch shows the welcome over the app, as Dime does.
+        // The first launch starts with the welcome.
         if (welcome) com.dime.tracker.ui.screens.WelcomeScreen(
             themeMode = uiState.settings.themeMode,
             currencySymbol = uiState.settings.currency.symbol,
@@ -352,7 +381,14 @@ private fun BaryaAppRoute(
             onConfirmBiometric = onConfirmBiometric,
             onUpdateSettings = viewModel::updateSettings,
             onSaveBudget = viewModel::saveStartingSetup,
-            onFinish = { welcome = false }
+            categories = uiState.categories,
+            onAddCategory = { viewModel.addCategory(it) },
+            onUpdateCategory = viewModel::updateCategory,
+            onDeleteCategory = { viewModel.deleteCategory(it) },
+            onFinish = {
+                com.dime.tracker.ui.screens.WelcomeGate.finish(welcomeContext)
+                welcome = false
+            }
         )
     }
 }
@@ -377,6 +413,7 @@ private fun BaryaAppScreen(
     var activeTab by rememberSaveable { mutableStateOf(BaryaTab.LOG) }
     var showTransactionSheet by rememberSaveable { mutableStateOf(false) }
     var newTransactionType by rememberSaveable { mutableStateOf(TransactionType.EXPENSE) }
+    // Set from a managed account: the new entry starts on that account.
     // Saved by id so an edit survives rotation as an edit (not a new transaction).
     var editingTransactionId by rememberSaveable { mutableStateOf<Long?>(null) }
     val editingTransaction = editingTransactionId?.let { uiState.transactionsById[it] }
@@ -442,10 +479,22 @@ private fun BaryaAppScreen(
         PasscodeLockScreen(
             storedHash = uiState.settings.passcode,
             biometricEnabled = uiState.settings.biometricUnlock && biometricAvailable,
+            hapticsEnabled = uiState.settings.hapticsEnabled,
             onRequestBiometric = onRequestBiometric,
             onUnlocked = onUnlocked
         )
         return
+    }
+
+    val deletedMsg = stringResource(R.string.transaction_deleted)
+    val undoLabel = stringResource(R.string.undo)
+    fun deleteWithUndo(id: Long) {
+        val deleted = uiState.transactionsById[id]
+        val undo = viewModel.deleteTransaction(id)
+        if (deleted != null) scope.launch {
+            val result = snackbarHostState.showSnackbar(message = deletedMsg, actionLabel = undoLabel, duration = SnackbarDuration.Long)
+            if (result == SnackbarResult.ActionPerformed) undo?.let(viewModel::undo)
+        }
     }
 
     Box(
@@ -453,14 +502,24 @@ private fun BaryaAppScreen(
             .fillMaxSize()
             .background(BaryaTheme.colors.primaryBackground)
     ) {
+        // Clear of a camera cut-out or buttons at the sides, and no wider than reads well on a tablet or on its side.
         val pageModifier = Modifier
             .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(androidx.compose.foundation.layout.WindowInsetsSides.Horizontal))
+            .wrapContentWidth()
+            .widthIn(max = MaxPageWidth)
+            .fillMaxWidth()
             .statusBarsPadding()
 
         val expenseCategories = remember(uiState.categories) {
-            uiState.categories.filter { it.type == TransactionType.EXPENSE }
+            // Built-in categories (loans, managed funds) are never budgeted: they aren't the user's spending.
+            uiState.categories.filter { it.type == TransactionType.EXPENSE && it.systemKey == null }
         }
 
+        // Back goes to the log first, and only leaves the app from there.
+        androidx.activity.compose.BackHandler(enabled = activeTab != BaryaTab.LOG) { activeTab = BaryaTab.LOG }
+        // Each page keeps where it was: its scroll, its filter, the section that's open.
+        val pages = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
         androidx.compose.animation.AnimatedContent(
             targetState = activeTab,
             transitionSpec = {
@@ -469,7 +528,7 @@ private fun BaryaAppScreen(
                     .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(110)))
             },
             label = "tab"
-        ) { shownTab ->
+        ) { shownTab -> pages.SaveableStateProvider(shownTab.name) {
         when (shownTab) {
             BaryaTab.LOG -> LogScreen(
                 transactions = uiState.transactions,
@@ -480,6 +539,7 @@ private fun BaryaAppScreen(
                 onSelectPeriod = viewModel::selectPeriod,
                 settings = uiState.settings,
                 onSelectSummaryMode = viewModel::selectLogSummaryMode,
+                onDeleteTransaction = ::deleteWithUndo,
                 transfers = viewModel.transfers.collectAsStateWithLifecycle().value,
                 accounts = accounts,
                 onUndoTransfer = { viewModel.deleteTransfer(it.id) },
@@ -547,6 +607,14 @@ private fun BaryaAppScreen(
                     }
                 },
                 onUndoTransfer = { viewModel.deleteTransfer(it.id) },
+                lastUsedAccountId = run {
+                    // Managed accounts are only ever picked on purpose.
+                    val own = accounts.filter { !it.isHeld }.mapTo(HashSet()) { it.id }
+                    uiState.transactions.firstOrNull { it.accountId in own }?.accountId
+                },
+                onBorrowFromAccount = viewModel::borrowFromAccount,
+                debtOriginOf = viewModel::debtOrigin,
+                onSetDebtAccount = viewModel::setDebtAccount,
                 onCreateCategory = viewModel::addCategory,
                 openNewBudgetSignal = openNewBudgetSignal,
                 onConsumeNewBudgetSignal = { openNewBudgetSignal = 0 },
@@ -563,6 +631,10 @@ private fun BaryaAppScreen(
                 onUpdateCategory = viewModel::updateCategory,
                 onDeleteCategory = viewModel::deleteCategory,
                 onResetAllData = viewModel::clearAllData,
+                onLoadSampleData = if (BuildConfig.SAMPLE_DATA) ({
+                    viewModel.loadSampleData()
+                    scope.launch { snackbarHostState.showSnackbar("Sample data restored.") }
+                }) else null,
                 modifier = pageModifier,
                 biometricAvailable = biometricAvailable,
                 onExportBackup = {
@@ -580,15 +652,16 @@ private fun BaryaAppScreen(
                 }
             )
         }
-        }
+        }}
 
         DimeCustomTabBar(
             selectedTab = activeTab,
             hapticsEnabled = uiState.settings.hapticsEnabled,
             onSelectTab = { activeTab = it },
-            onQuickAdd = {
+            incomeTracking = uiState.settings.incomeTracking,
+            onQuickAdd = { type ->
                 editingTransactionId = null
-                newTransactionType = TransactionType.EXPENSE
+                newTransactionType = type
                 showTransactionSheet = true
             },
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -605,8 +678,6 @@ private fun BaryaAppScreen(
 
     // Wait for the edited row to load (after rotation) instead of opening an empty "new" sheet.
     if (showTransactionSheet && (editingTransactionId == null || editingTransaction != null)) {
-        val deletedMsg = stringResource(R.string.transaction_deleted)
-        val undoLabel = stringResource(R.string.undo)
         AddTransactionSheet(
             editingTransaction = editingTransaction,
             initialType = newTransactionType,
@@ -618,22 +689,10 @@ private fun BaryaAppScreen(
                 editingTransactionId = null
             },
             onSave = viewModel::saveTransaction,
+            onSaveAsDebt = viewModel::saveTransactionAsDebt,
             onStopRepeating = viewModel::stopRepeating,
             accounts = accounts,
-            onDelete = { id ->
-                val deleted = uiState.transactionsById[id]
-                viewModel.deleteTransaction(id)
-                if (deleted != null) {
-                    scope.launch {
-                        val result = snackbarHostState.showSnackbar(
-                            message = deletedMsg,
-                            actionLabel = undoLabel,
-                            duration = SnackbarDuration.Long
-                        )
-                        if (result == SnackbarResult.ActionPerformed) viewModel.restoreTransaction(deleted)
-                    }
-                }
-            },
+            onDelete = ::deleteWithUndo,
             onCreateCategory = viewModel::addCategory
         )
     }
@@ -646,15 +705,17 @@ internal fun PreviewTabBar(modifier: Modifier = Modifier) =
 
 /**
  * Dime's `CustomTabBar` (adapted from rafsoh/dimeApp, home/CustomTabBar.kt): Log, Insights, a capsule add
- * button, Plan, Settings, over a fade to the background.
+ * button, Plan, Settings, over a fade to the background. Holding the add button chooses between expense and income.
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun DimeCustomTabBar(
     selectedTab: BaryaTab,
     hapticsEnabled: Boolean,
     onSelectTab: (BaryaTab) -> Unit,
-    onQuickAdd: () -> Unit,
+    onQuickAdd: (TransactionType) -> Unit,
     modifier: Modifier = Modifier,
+    incomeTracking: Boolean = true,
     bottomPadding: androidx.compose.ui.unit.Dp = tabBarBottomPadding()
 ) {
     val view = LocalView.current
@@ -666,7 +727,7 @@ private fun DimeCustomTabBar(
             .background(
                 Brush.verticalGradient(
                     0f to bg.copy(alpha = 0f),
-                    0.45f to bg.copy(alpha = 0.85f),
+                    0.36f to bg.copy(alpha = 0.92f),
                     1f to bg
                 )
             )
@@ -677,6 +738,9 @@ private fun DimeCustomTabBar(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
+                .align(Alignment.Center)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(androidx.compose.foundation.layout.WindowInsetsSides.Horizontal))
+                .widthIn(max = MaxPageWidth)
                 .fillMaxWidth()
                 .padding(top = 30.dp)
                 .padding(horizontal = 15.dp)
@@ -686,17 +750,20 @@ private fun DimeCustomTabBar(
             DimeTabIconButton(BaryaTab.INSIGHTS, selectedTab == BaryaTab.INSIGHTS, { onSelectTab(BaryaTab.INSIGHTS) }, Modifier.weight(1f))
 
             val addInteraction = remember { MutableInteractionSource() }
+            var choosing by remember { mutableStateOf(false) }
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .defaultMinSize(minWidth = 65.dp, minHeight = 48.dp)
-                    .clickable(
+                    .combinedClickable(
                         interactionSource = addInteraction,
                         indication = null,
-                        role = Role.Button
+                        role = Role.Button,
+                        onLongClickLabel = "Choose expense or income",
+                        onLongClick = if (incomeTracking) ({ choosing = true }) else null
                     ) {
                         if (hapticsEnabled) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        onQuickAdd()
+                        onQuickAdd(TransactionType.EXPENSE)
                     }
                     .padding(horizontal = 15.dp, vertical = 10.dp)
             ) {
@@ -715,6 +782,10 @@ private fun DimeCustomTabBar(
                         tint = BaryaTheme.colors.lightIcon,
                         modifier = Modifier.size(20.dp)
                     )
+                }
+                if (choosing) GlassPopoverMenu(onDismiss = { choosing = false }, above = true) {
+                    GlassPopoverRow("Expense", onClick = { choosing = false; onQuickAdd(TransactionType.EXPENSE) }, icon = { PopoverIcon(R.drawable.ic_sf_arrow_up_right) })
+                    GlassPopoverRow("Income", onClick = { choosing = false; onQuickAdd(TransactionType.INCOME) }, icon = { PopoverIcon(R.drawable.ic_sf_arrow_down_left) })
                 }
             }
 
@@ -755,6 +826,8 @@ private fun DimeTabIconButton(
     }
 }
 
+private val MaxPageWidth = 640.dp
+
 private const val MAX_FREE_ATTEMPTS = 5
 private const val BASE_LOCKOUT_MS = 30_000L
 private const val MAX_LOCKOUT_MS = 15 * 60_000L
@@ -767,6 +840,7 @@ private const val MAX_LOCKOUT_MS = 15 * 60_000L
 private fun PasscodeLockScreen(
     storedHash: String,
     biometricEnabled: Boolean,
+    hapticsEnabled: Boolean,
     onRequestBiometric: () -> Unit,
     onUnlocked: () -> Unit
 ) {
@@ -837,123 +911,101 @@ private fun PasscodeLockScreen(
         }
     }
 
+    @Composable
+    fun Header(compact: Boolean) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            com.dime.tracker.ui.screens.BaryaIcon(if (compact) 56.dp else 72.dp, contentDescription = "Locked")
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = stringResource(R.string.app_name),
+                style = MaterialTheme.typography.headlineMedium,
+                color = BaryaTheme.colors.primaryText
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = when {
+                    lockedOut -> stringResource(
+                        R.string.lock_locked_out,
+                        max(1L, (lockoutUntil - now + 999) / 1000).toInt()
+                    )
+                    wrongAttempt -> stringResource(R.string.lock_wrong_pin)
+                    else -> stringResource(R.string.lock_enter_pin)
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (wrongAttempt || lockedOut) BaryaTheme.colors.alertRed else BaryaTheme.colors.subtitleText
+            )
+            Spacer(modifier = Modifier.height(24.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                repeat(4) { index ->
+                    val filled = index < entered.length
+                    // An empty dot is a ring and a filled one solid, both in the text colour: clear on any theme.
+                    val dot = BaryaTheme.colors.primaryText
+                    Box(
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clip(CircleShape)
+                            .then(
+                                if (filled) Modifier.background(dot)
+                                else Modifier.border(1.5.dp, dot.copy(alpha = 0.45f), CircleShape)
+                            )
+                    )
+                }
+            }
+        }
+    }
+
+    // The same keys as logging an income or expense: Backspace bottom left, and fingerprint where the tick would be.
+    @Composable
+    fun Keypad(keysHeight: androidx.compose.ui.unit.Dp?, modifier: Modifier = Modifier) {
+        com.dime.tracker.ui.components.DimeNumberPad(
+            centsShiftMode = true,
+            showOperatorRow = false,
+            allowDecimal = false,
+            onKeyClick = ::tapDigit,
+            onBackspaceClick = { if (!lockedOut && !checking && entered.isNotEmpty()) entered = entered.dropLast(1) },
+            onOperatorClick = {},
+            onEqualsClick = {},
+            onSubmit = onRequestBiometric,
+            submitEnabled = true,
+            hapticsEnabled = hapticsEnabled,
+            keysHeight = keysHeight,
+            submitIcon = if (biometricEnabled) R.drawable.ic_fingerprint else null,
+            submitDescription = stringResource(R.string.lock_use_biometric),
+            modifier = modifier,
+        )
+    }
+
     Surface(
         color = BaryaTheme.colors.primaryBackground,
         modifier = Modifier.fillMaxSize()
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 28.dp, vertical = 36.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
+        androidx.compose.foundation.layout.BoxWithConstraints(
+            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
         ) {
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                com.dime.tracker.ui.screens.BaryaIcon(72.dp, contentDescription = "Locked")
-                Spacer(modifier = Modifier.height(16.dp))
-                Text(
-                    text = stringResource(R.string.app_name),
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = BaryaTheme.colors.primaryText
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = when {
-                        lockedOut -> stringResource(
-                            R.string.lock_locked_out,
-                            max(1L, (lockoutUntil - now + 999) / 1000).toInt()
-                        )
-                        wrongAttempt -> stringResource(R.string.lock_wrong_pin)
-                        else -> stringResource(R.string.lock_enter_pin)
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (wrongAttempt || lockedOut) BaryaTheme.colors.alertRed else BaryaTheme.colors.subtitleText
-                )
-                Spacer(modifier = Modifier.height(24.dp))
-
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    repeat(4) { index ->
-                        val filled = index < entered.length
-                        Box(
-                            modifier = Modifier
-                                .size(14.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (filled) BaryaTheme.colors.darkBackground
-                                    else BaryaTheme.colors.secondaryBackground
-                                )
-                        )
-                    }
+            // On its side a phone is too short for the keypad below the logo: they go side by side, keys sized to fit.
+            if (maxWidth > maxHeight && maxHeight < 600.dp) {
+                val keysHeight = (maxHeight - 24.dp).coerceIn(160.dp, 320.dp)
+                Row(
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(28.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(Modifier.weight(1f).verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) { Header(compact = true) }
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { Keypad(keysHeight, Modifier.widthIn(max = 380.dp)) }
                 }
-                if (biometricEnabled) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    com.dime.tracker.ui.dime.DimeTextButton(onClick = onRequestBiometric, modifier = Modifier.width(220.dp)) {
-                        Text(stringResource(R.string.lock_use_biometric), color = BaryaTheme.colors.primaryText)
-                    }
-                }
-            }
-
-            val keys = listOf(
-                listOf("1", "2", "3"),
-                listOf("4", "5", "6"),
-                listOf("7", "8", "9"),
-                listOf("", "0", "BACK")
-            )
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                keys.forEach { row ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        row.forEach { key ->
-                            if (key.isEmpty()) {
-                                Spacer(modifier = Modifier.weight(1f).height(58.dp))
-                            } else {
-                                Surface(
-                                    shape = MaterialTheme.shapes.large,
-                                    color = BaryaTheme.colors.secondaryBackground,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(58.dp)
-                                        .clip(MaterialTheme.shapes.large)
-                                        .clickable(enabled = !lockedOut) {
-                                            if (key == "BACK") {
-                                                if (!checking && entered.isNotEmpty()) entered = entered.dropLast(1)
-                                            } else {
-                                                tapDigit(key)
-                                            }
-                                        }
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        if (key == "BACK") {
-                                            Icon(
-                                                painter = painterResource(R.drawable.ic_backspace),
-                                                contentDescription = "Backspace",
-                                                tint = BaryaTheme.colors.primaryText,
-                                                modifier = Modifier.size(24.dp)
-                                            )
-                                        } else {
-                                            Text(
-                                                text = key,
-                                                style = MaterialTheme.typography.titleLarge,
-                                                color = BaryaTheme.colors.primaryText
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 28.dp, vertical = 36.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Header(compact = false)
+                    Keypad(null, Modifier.widthIn(max = 420.dp))
                 }
             }
         }

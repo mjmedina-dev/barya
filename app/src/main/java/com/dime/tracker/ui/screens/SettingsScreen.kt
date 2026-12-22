@@ -128,7 +128,9 @@ fun SettingsScreen(
     onRestoreBackup: () -> Unit = {},
     onExportSpreadsheet: () -> Unit = {},
     /** When a backup was last saved (millis), or 0. */
-    lastBackupAt: Long = 0L
+    lastBackupAt: Long = 0L,
+    /** Test copy only: fills the app with sample entries, accounts and held money. Null hides the row. */
+    onLoadSampleData: (() -> Unit)? = null
 ) {
     var currentPage by rememberSaveable { mutableStateOf(SettingsSubPage.ROOT) }
     var showAutoLockDialog by rememberSaveable { mutableStateOf(false) }
@@ -239,7 +241,8 @@ fun SettingsScreen(
                 onExportBackup = onExportBackup,
                 onExportSpreadsheet = onExportSpreadsheet,
                 hasEntries = transactionCount > 0,
-                onRestoreBackup = { showRestoreConfirm = true }
+                onRestoreBackup = { showRestoreConfirm = true },
+                onLoadSampleData = onLoadSampleData
             )
 
             SettingsSubPage.MORE -> SettingsMoreSubPage(
@@ -444,14 +447,9 @@ fun SettingsScreen(
                         onClick = {
                             savingPin = true
                             val typed = pin
-                            val firstTime = !settings.hasPasscode
                             pinScope.launch {
                                 val hashed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { PinHasher.hash(typed) }
-                                onUpdateSettings {
-                                    // A newly locked app should not show amounts on the home screen
-                                    // either; the user can switch this back off in Privacy & Data.
-                                    it.copy(passcode = hashed, hideWidgetAmounts = it.hideWidgetAmounts || firstTime)
-                                }
+                                onUpdateSettings { it.copy(passcode = hashed) }
                                 showPasscodeDialog = false
                             }
                         }
@@ -534,7 +532,7 @@ fun SettingsScreen(
             onDelete = {
                 deletingCategory = null
                 onDeleteCategory(cat.id) { deleted ->
-                    if (!deleted) categoryDeleteError = "Cannot delete '${cat.name}' because existing logs use it."
+                    if (!deleted) categoryDeleteError = "'${cat.name}' cannot be deleted because it is used by existing transactions."
                 }
             }
         )
@@ -759,7 +757,8 @@ private fun SettingsRootContent(
     onExportBackup: () -> Unit,
     onExportSpreadsheet: () -> Unit,
     hasEntries: Boolean,
-    onRestoreBackup: () -> Unit
+    onRestoreBackup: () -> Unit,
+    onLoadSampleData: (() -> Unit)? = null
 ) {
     val colors = BaryaTheme.colors
     val currency = settings.currency
@@ -957,6 +956,15 @@ private fun SettingsRootContent(
                     title = "Erase All Data",
                     onClick = onOpenResetConfirm
                 )
+                if (onLoadSampleData != null) {
+                    SettingsRowDivider()
+                    DimeSettingsRow(
+                        iconRes = R.drawable.ic_sf_sparkles,
+                        badgeColor = colors.badgeLeaf,
+                        title = "Reset to Sample Data (Debug)",
+                        onClick = onLoadSampleData
+                    )
+                }
             }
         }
 
@@ -1327,7 +1335,7 @@ private fun DimeSettingsRow(
                 // The title keeps its room; a long value is the one cut short.
                 overflow = TextOverflow.Ellipsis,
                 style = appFont(17),
-                color = BaryaTheme.colors.darkIcon.copy(alpha = 0.6f),
+                color = BaryaTheme.colors.subtitleText,
                 maxLines = 1,
                 textAlign = androidx.compose.ui.text.style.TextAlign.End,
                 modifier = Modifier.weight(1f).offset(x = 5.dp)
@@ -1382,9 +1390,10 @@ private fun DimeSettingsToggleRow(
             text = title,
             style = appFont(17, FontWeight.Medium),
             color = BaryaTheme.colors.primaryText,
-            maxLines = 1,
+            // Long names wrap on a narrow phone instead of being cut.
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier.weight(1f).padding(top = 6.dp, bottom = 6.dp, end = 8.dp)
         )
         DimeToggle(checked)
     }
@@ -1414,7 +1423,7 @@ private fun ReminderTimeDialog(
         text = {
             Column(verticalArrangement = com.dime.tracker.ui.dime.FormSpacing, modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text(
-                    text = "Barya will nudge you once a day to review your budget and log expenses.",
+                    text = "Barya will remind you once a day to review your budget and record expenses.",
                     style = appFont(15, FontWeight.Medium),
                     color = colors.subtitleText
                 )
@@ -1447,7 +1456,7 @@ private fun ReminderTimeDialog(
                     )
                 } else {
                     Text(
-                        text = "A random time between 9:00 AM and 8:59 PM is chosen each day, so it never feels like a chore.",
+                        text = "A reminder is sent at a random time between 9:00 AM and 8:59 PM each day.",
                         style = appFont(15, FontWeight.Medium),
                         color = colors.subtitleText
                     )

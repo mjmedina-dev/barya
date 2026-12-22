@@ -1,6 +1,9 @@
 // Insights laid out and behaving as Dime's (rafsoh/dimeApp, InsightsView), on Barya's data. GPL-3.0.
 package com.dime.tracker.ui.screens
 
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import com.dime.tracker.ui.dime.glassTint
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -76,13 +79,9 @@ import com.dime.tracker.ui.components.DimeEmptyState
 import com.dime.tracker.ui.components.DimeInsightsCard
 import com.dime.tracker.ui.dime.CategoryIcon
 import com.dime.tracker.ui.dime.DimeSheet
-import com.dime.tracker.ui.dime.GlassPopoverMenu
-import com.dime.tracker.ui.dime.GlassPopoverRow
 import com.dime.tracker.ui.dime.SheetHeader
 import com.dime.tracker.ui.dime.TransactionRow
 import com.dime.tracker.ui.dime.appFont
-import com.dime.tracker.ui.dime.glass
-import com.dime.tracker.ui.dime.headerFade
 import com.dime.tracker.ui.dime.tabBarClearance
 import com.dime.tracker.ui.theme.BaryaTheme
 import kotlinx.coroutines.delay
@@ -103,6 +102,7 @@ private val NARROW_DAY = DateTimeFormatter.ofPattern("EEEEE", Locale.US)
 private val MONTH_SHORT = DateTimeFormatter.ofPattern("MMM", Locale.US)
 private val DAY_MONTH_SHORT = DateTimeFormatter.ofPattern("d MMM", Locale.US)
 private val MONTH_NARROW = DateTimeFormatter.ofPattern("MMMMM", Locale.US)
+private val WEEKDAY_SHORT = DateTimeFormatter.ofPattern("EEE", Locale.US)
 private val MONTH_YEAR = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US)
 private val WEEKDAY_DAY_MONTH = DateTimeFormatter.ofPattern("EEE, d MMM", Locale.US)
 
@@ -208,7 +208,6 @@ fun InsightsScreen(
     var showCalendar by remember { mutableStateOf(false) }
     // Opened from "Custom Range", the calendar starts on picking a range.
     var pickRange by remember { mutableStateOf(false) }
-    var menu by remember { mutableStateOf(false) }
 
     val custom = frame == Frame.CUSTOM && customStart != null && customEnd != null
     val (start, end) = if (custom) LocalDate.ofEpochDay(customStart!!) to LocalDate.ofEpochDay(customEnd!!) else frameRange(frame, today, monday, offset)
@@ -217,9 +216,9 @@ fun InsightsScreen(
     // Dime compares with the whole previous period.
     val (prevStart, prevEnd) = if (custom) start.minusDays(length) to start.minusDays(1) else frameRange(frame, today, monday, offset - 1)
 
-    // Loans moving in and out ("Debts & Loans") are transfers, not spending or income, as budgets treat them.
+    // Loans moving in and out ("Debts & Loans") and money held for others are not spending or income, as budgets treat them.
     val past = remember(transactions, todayEpoch, categoriesById) {
-        transactions.filter { it.dateEpochDay <= todayEpoch && categoriesById[it.categoryId]?.systemKey != Category.SYSTEM_KEY_DEBT }
+        transactions.filter { it.dateEpochDay <= todayEpoch && DimeAnalytics.isOwnEntry(it, categoriesById) }
     }
     val firstDay = remember(past) { past.minOfOrNull { it.dateEpochDay } }
     val current = remember(past, start, end) { past.filter { it.dateEpochDay in start.toEpochDay()..end.toEpochDay() } }
@@ -241,7 +240,7 @@ fun InsightsScreen(
     val largest = remember(expenses) { expenses.sortedByDescending { it.amount } }
     // Dime's recurring: repeating expenses at their next charge, soonest first, in a current period only.
     val recurring = remember(transactions, todayEpoch) {
-        transactions.filter { it.repeatCycle != RepeatCycle.NONE && it.templateId == null && it.type == TransactionType.EXPENSE }
+        transactions.filter { it.repeatCycle != RepeatCycle.NONE && it.templateId == null && it.type == TransactionType.EXPENSE && DimeAnalytics.isOwnEntry(it, categoriesById) }
             .map { it to DimeAnalytics.nextCharge(it, today) }
             .sortedWith(compareBy<Pair<Transaction, LocalDate>> { it.second }.thenByDescending { it.first.amount })
     }
@@ -249,7 +248,7 @@ fun InsightsScreen(
     val forecast = remember(expenses, transactions, categoriesById, isCurrent, custom, start, end, todayEpoch) {
         if (!isCurrent || custom) null
         else DimeAnalytics.forecastSpending(
-            expenses, transactions.filter { !DimeAnalytics.isLoanEntry(it, categoriesById) },
+            expenses, transactions.filter { DimeAnalytics.isOwnEntry(it, categoriesById) },
             trackedFrom = maxOf(start, firstDay?.let(LocalDate::ofEpochDay) ?: start), today, end
         )
     }
@@ -288,7 +287,30 @@ fun InsightsScreen(
         )
     }
 
-    Box(modifier.fillMaxSize().background(colors.primaryBackground)) {
+    com.dime.tracker.ui.dime.HeaderPage(modifier, header = {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp).heightIn(min = 44.dp)
+        ) {
+            if (past.isEmpty()) Text("Insights", style = appFont(28, FontWeight.SemiBold), color = colors.primaryText, modifier = Modifier.weight(1f).semantics { heading() })
+            else Box(Modifier.weight(1f)) {
+                com.dime.tracker.ui.dime.TitleMenu(
+                    "Insights", frame.label, frame, listOf(Frame.WEEK, Frame.MONTH, Frame.YEAR).map { it to it.label },
+                    onSelect = { f ->
+                        frame = f
+                        offset = 0
+                        onSelectPeriod(when (f) { Frame.WEEK -> TimePeriod.WEEK; Frame.YEAR -> TimePeriod.YEAR; else -> TimePeriod.MONTH })
+                    }
+                )
+            }
+            if (past.isNotEmpty()) com.dime.tracker.ui.dime.GlassIconButton(
+                R.drawable.ic_sf_calendar, "Choose dates", { pickRange = true; showCalendar = true },
+                tint = if (custom) colors.primaryText.copy(alpha = 0.3f) else colors.glassTint, iconSize = 20.dp
+            )
+        }
+    }) {
+        val headerInset = com.dime.tracker.ui.dime.LocalHeaderInset.current
         if (past.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(top = 64.dp, bottom = clearance), contentAlignment = Alignment.Center) {
                 DimeEmptyState(iconRes = R.drawable.ic_sf_chart_bar, title = "No insights yet")
@@ -299,13 +321,41 @@ fun InsightsScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(start = 16.dp, end = 16.dp, top = 68.dp, bottom = clearance + 56.dp)
+                    .padding(start = 16.dp, end = 16.dp, top = headerInset, bottom = clearance)
                     .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
             ) {
                 // Dime's Spent card: the total, where it's heading and how that compares, then the chart.
-                DimeInsightsCard(padding = PaddingValues(16.dp)) {
-                    CardTitle("Spent")
-                    Box(Modifier.padding(top = 4.dp)) { Amount(spent, settings, 34) }
+                DimeInsightsCard(
+                    padding = PaddingValues(16.dp),
+                    // Swiping the card goes to the period before or after, as its arrows do.
+                    modifier = Modifier.pointerInput(custom) {
+                        if (custom) return@pointerInput
+                        var moved = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { moved = 0f },
+                            onDragEnd = { if (moved > 60.dp.toPx()) offset -= 1 else if (moved < -60.dp.toPx()) offset += 1 }
+                        ) { _, by -> moved += by }
+                    }
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            title,
+                            style = appFont(17, FontWeight.SemiBold).copy(fontFeatureSettings = "tnum"),
+                            color = colors.primaryText,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        // The arrows step through weeks, months and years, with or without entries in them; a custom range has no neighbours.
+                        if (!custom) {
+                            Chevron(R.drawable.ic_sf_chevron_left, "Previous", enabled = true) { offset -= 1 }
+                            Chevron(R.drawable.ic_sf_chevron_right, "Next", enabled = true) { offset += 1 }
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Amount(spent, settings, 44)
+                        Text("spent", style = appFont(17, FontWeight.Medium), color = colors.subtitleText, modifier = Modifier.padding(bottom = 7.dp))
+                    }
                     if (forecast != null) Text(
                         "On track for ${money(forecast)}",
                         style = appFont(15, FontWeight.Medium), color = colors.subtitleText, maxLines = 1, modifier = Modifier.padding(top = 2.dp)
@@ -324,7 +374,7 @@ fun InsightsScreen(
                     } else {
                         val reference = if (frame == Frame.WEEK || !isCurrent) end else today
                         when (frame) {
-                            Frame.WEEK -> (6 downTo 0).map { reference.minusDays(it.toLong()).let { d -> Triple(d, d, d.format(DateTimeFormatter.ofPattern("EEE", Locale.US))) } }
+                            Frame.WEEK -> (6 downTo 0).map { reference.minusDays(it.toLong()).let { d -> Triple(d, d, d.format(WEEKDAY_SHORT)) } }
                             Frame.MONTH -> {
                                 val wk = reference.with(TemporalAdjusters.previousOrSame(if (monday) DayOfWeek.MONDAY else DayOfWeek.SUNDAY))
                                 (5 downTo 0).map { wk.minusWeeks(it.toLong()).let { d -> Triple(d, d.plusDays(6), d.format(DAY_MONTH_SHORT)) } }
@@ -396,89 +446,6 @@ fun InsightsScreen(
                             InsightsTransactionRow(tx, categoriesById[tx.categoryId], settings, onEditTransaction, Modifier.padding(horizontal = 6.dp), subtitle = dueText(next, today))
                         }
                     }
-                }
-            }
-        }
-
-        // Dime's tab header, over a fade into the cards.
-        Box(Modifier.fillMaxWidth().headerFade()) {
-            Text(
-                "Insights",
-                style = appFont(28, FontWeight.SemiBold),
-                color = colors.primaryText,
-                modifier = Modifier
-                    .padding(start = 16.dp, end = 16.dp, top = 16.dp)
-                    .heightIn(min = 44.dp)
-                    .semantics { heading() }
-            )
-        }
-
-        // Dime's date bar: the time-frame menu and the period stepper, above the tab bar.
-        if (past.isNotEmpty()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = clearance - 24.dp + 12.dp)
-            ) {
-                Box {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .background(colors.primaryBackground, CircleShape)
-                            .glass(CircleShape)
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button) { menu = true }
-                    ) {
-                        Icon(painterResource(R.drawable.ic_sf_calendar), "Time frame", tint = colors.primaryText, modifier = Modifier.size(20.dp))
-                    }
-                    if (menu) {
-                        GlassPopoverMenu(onDismiss = { menu = false }, alignment = Alignment.Start, above = true) {
-                            listOf(Frame.WEEK, Frame.MONTH, Frame.YEAR, Frame.CUSTOM).forEach { f ->
-                                GlassPopoverRow(f.label, selected = f == frame, onClick = {
-                                    menu = false
-                                    if (f == Frame.CUSTOM) {
-                                        pickRange = true
-                                        showCalendar = true
-                                    } else {
-                                        frame = f
-                                        offset = 0
-                                        when (f) {
-                                            Frame.WEEK -> onSelectPeriod(TimePeriod.WEEK)
-                                            Frame.MONTH -> onSelectPeriod(TimePeriod.MONTH)
-                                            Frame.YEAR -> onSelectPeriod(TimePeriod.YEAR)
-                                            else -> Unit
-                                        }
-                                    }
-                                })
-                            }
-                        }
-                    }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .height(44.dp)
-                        .background(colors.primaryBackground, CircleShape)
-                        .glass(CircleShape)
-                        .padding(4.dp)
-                ) {
-                    // The arrows step through weeks, months and years, with or without entries in them; a custom range has no neighbours.
-                    Chevron(R.drawable.ic_sf_chevron_left, "Previous", enabled = !custom) { offset -= 1 }
-                    Text(
-                        title,
-                        style = appFont(17, FontWeight.SemiBold).copy(textAlign = TextAlign.Center, fontFeatureSettings = "tnum"),
-                        color = colors.primaryText,
-                        maxLines = 1,
-                        modifier = Modifier.weight(1f, fill = false).widthIn(min = 150.dp).clip(CircleShape).clickable(role = Role.Button) { pickRange = false; showCalendar = true }.padding(horizontal = 4.dp, vertical = 8.dp)
-                    )
-                    Chevron(R.drawable.ic_sf_chevron_right, "Next", enabled = !custom) { offset += 1 }
                 }
             }
         }
@@ -591,7 +558,7 @@ private fun InsightsBarChart(
                             grow.animateTo(target, spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessLow))
                         }
                         val track = colors.primaryText.copy(alpha = if (b.isFuture) trackAlpha / 2 else trackAlpha)
-                        val fill = colors.primaryText.copy(alpha = if (highlightsCurrent && !b.isCurrent) 0.7f else 1f)
+                        val fill = colors.primaryText.copy(alpha = if (highlightsCurrent && !b.isCurrent) 0.55f else 1f)
                         val under = colors.settings
                         Box(
                             Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(radius.dp))
@@ -753,8 +720,9 @@ private fun Chevron(icon: Int, description: String, enabled: Boolean, onClick: (
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(48.dp)
+            .size(44.dp)
             .clip(CircleShape)
+            .background(colorsTint())
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .alpha(if (enabled) 1f else 0.3f)
             .semantics { contentDescription = description }
@@ -788,6 +756,8 @@ private fun InsightsCalendarSheet(initialStart: Long?, initialEnd: Long?, today:
     DimeSheet(onDismiss = onDismiss) { dismiss ->
         Column(Modifier.padding(horizontal = 16.dp).padding(top = 20.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SheetHeader("Choose dates", onClose = dismiss)
+            // On a phone on its side the month scrolls, and Show stays in view.
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             com.dime.tracker.ui.dime.GlassSegmentedPicker(
                 mode,
                 listOf(CalendarMode.DAY to "Single Day", CalendarMode.RANGE to "Date Range"),
@@ -807,6 +777,7 @@ private fun InsightsCalendarSheet(initialStart: Long?, initialEnd: Long?, today:
                     else end = day
                 }
             )
+            }
             com.dime.tracker.ui.dime.DimeTextButton(onClick = { onPick(start, end ?: start) }, primary = true) { Text("Show") }
         }
     }
@@ -873,3 +844,6 @@ private fun dueText(next: LocalDate, today: LocalDate): String {
         else -> "In $days days"
     }
 }
+
+@Composable
+private fun colorsTint() = BaryaTheme.colors.glassTint

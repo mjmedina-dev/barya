@@ -1,6 +1,7 @@
 package com.dime.tracker.model
 
 import androidx.compose.runtime.Immutable
+import com.dime.tracker.data.Account
 import com.dime.tracker.data.Transfer
 import java.math.RoundingMode
 import java.text.NumberFormat
@@ -90,7 +91,8 @@ enum class ThemeMode(val label: String) {
     SYSTEM("System"),
     LIGHT("Light"),
     DARK("Dark"),
-    PINK("Pink")
+    PINK("Pink"),
+    COASTAL("Coastal")
 }
 
 enum class WidgetStyle(val label: String) {
@@ -159,6 +161,8 @@ data class Category(
 ) {
     companion object {
         const val SYSTEM_KEY_DEBT = "DEBT"
+        /** Money kept for someone else (a group fund, collections, a client's money): never the user's spending or income. */
+        const val SYSTEM_KEY_HELD = "HELD"
     }
 }
 
@@ -179,7 +183,12 @@ data class Transaction(
      */
     val lastGeneratedEpochDay: Long? = null,
     /** The account the money came out of or went into (from Accounts); null when none was picked. */
-    val accountId: Long? = null
+    val accountId: Long? = null,
+    /** The debt this entry belongs to, and what it is to it; null for any other entry. See [DebtLedger]. */
+    val debtId: Long? = null,
+    val debtPart: DebtPart? = null,
+    /** Shared by a payment and its other side on the managed account it repays. */
+    val debtPair: Long? = null
 ) {
     val localDate: LocalDate
         get() = LocalDate.ofEpochDay(dateEpochDay)
@@ -194,7 +203,7 @@ data class Budget(
     val cycleAnchor: BudgetCycleAnchor = BudgetCycleAnchor.STARTS_ON,
     /** For [BudgetPeriod.WEEKLY]/[BudgetPeriod.MONTHLY]: anchor day. For CUSTOM: length in days. */
     val cycleDay: Int? = null,
-    /** First day of the custom range (CUSTOM period only). */
+    /** First day of the custom range; for WEEKLY/MONTHLY, the first cycle's start when it was set to begin later. */
     val customStartEpochDay: Long? = null,
     /** Where the budget's money comes from. */
     val source: MoneySource = MoneySource.CASH,
@@ -234,7 +243,9 @@ data class Debt(
     val dueEpochDay: Long? = null,
     val isSettled: Boolean = false,
     /** When settled: what had been paid before the payment that settled it, so reopening goes back to it. */
-    val paidBeforeSettle: Double? = null
+    val paidBeforeSettle: Double? = null,
+    /** The managed account this money was taken from: repayments go back into it. Null for any other debt. */
+    val managedAccountId: Long? = null
 ) {
     val remainingAmount: Double
         get() = if (isSettled) 0.0 else (totalAmount - paidAmount).coerceAtLeast(0.0)
@@ -288,7 +299,7 @@ data class AppSettings(
     val showUpcomingLogs: Boolean = true,
     val animatedCharts: Boolean = true,
     val hapticsEnabled: Boolean = true,
-    val logSummaryMode: LogSummaryMode = LogSummaryMode.TOTAL_SPENT,
+    val logSummaryMode: LogSummaryMode = LogSummaryMode.NET_TOTAL,
     val reminderEnabled: Boolean = false,
     val reminderRandomTime: Boolean = false,
     val reminderHour: Int = 20,
@@ -375,7 +386,9 @@ data class BudgetStatus(
     /** Money lent out (OWED_TO_ME) during this cycle and not yet paid back, deducted from an overall budget. */
     val lentOut: Double = 0.0,
     /** Income received this cycle (excluding loan transfers), when it raises the budget; already included in [limit]. */
-    val addedIncome: Double = 0.0
+    val addedIncome: Double = 0.0,
+    /** Its first cycle begins after the reference date, so nothing counts yet. */
+    val notStarted: Boolean = false
 )
 
 /**
@@ -603,6 +616,53 @@ object DimeAnalytics {
     fun isLoanEntry(tx: Transaction, categoriesById: Map<Long, Category>): Boolean =
         categoriesById[tx.categoryId]?.systemKey == Category.SYSTEM_KEY_DEBT
 
+    /** Accounts left out of totals, budgets and insights (the eye switched off; held money by default). */
+    @Volatile
+    var hiddenAccountIds: Set<Long> = emptySet()
+
+    /**
+     * Whether an entry is the user's own spending or income: not a loan moving, not on a hidden account, and not
+     * logged under the held-money category.
+     */
+    fun isOwnEntry(tx: Transaction, categoriesById: Map<Long, Category>): Boolean {
+        if (isBorrowedSpending(tx, categoriesById)) return true
+        if (tx.accountId != null && tx.accountId in hiddenAccountIds) return false
+        val key = categoriesById[tx.categoryId]?.systemKey
+        return key != Category.SYSTEM_KEY_DEBT && key != Category.SYSTEM_KEY_HELD
+    }
+
+    /**
+     * The user's own spending that a managed account paid for, recorded as a debt to it: it counts in budgets and
+     * insights even though that account doesn't. Paying it back is a loan entry, so it counts once.
+     */
+    fun isBorrowedSpending(tx: Transaction, categoriesById: Map<Long, Category>): Boolean =
+        tx.debtPart == DebtPart.ORIGIN && tx.type == TransactionType.EXPENSE && categoriesById[tx.categoryId]?.systemKey == null
+
+    /** The note on a repayment as it arrives in the managed account it's owed to. */
+    fun managedRepaymentNote(debt: Debt): String = "Repayment received (${debt.personName})"
+
+    /**
+     * The other side of [payment] on a debt to a managed account: what leaves the paying account goes into the managed
+     * one, and a payment taken back leaves it again. Null when the debt isn't owed to a managed account, the payment
+     * isn't on an account (unless [unlogged] ones count too), or it's on the managed account itself. [categoryId] is
+     * for the opposite type.
+     */
+    fun managedCounterpart(payment: Transaction, debt: Debt, categoryId: Long, unlogged: Boolean = false): Transaction? {
+        val managed = debt.managedAccountId ?: return null
+        if (debt.direction != DebtDirection.I_OWE || (payment.accountId == null && !unlogged) || payment.accountId == managed) return null
+        val repaying = payment.type == TransactionType.EXPENSE
+        return payment.copy(
+            id = 0L,
+            note = if (repaying) managedRepaymentNote(debt) else payment.note,
+            categoryId = categoryId,
+            type = if (repaying) TransactionType.INCOME else TransactionType.EXPENSE,
+            accountId = managed
+        )
+    }
+
+    /** Whether an account holds money that can run out: credit cards hold debt instead. */
+    fun canHoldMoney(account: Account): Boolean = account.type.source != MoneySource.CREDIT_CARD
+
     /** The starting balance to store so that, with [netFlow] on top, an account shows [shownBalance]. */
     fun startingBalance(shownBalance: Double, netFlow: Double): Double = roundToCents(shownBalance - netFlow)
 
@@ -764,6 +824,11 @@ object DimeAnalytics {
         startWeekOnMonday: Boolean = true,
         customStartEpochDay: Long? = null
     ): Pair<LocalDate, LocalDate> {
+        // Before a budget's first day, its cycle is the first one, still to come.
+        val firstDay = customStartEpochDay?.let(LocalDate::ofEpochDay)
+        if (firstDay != null && referenceDate.isBefore(firstDay)) {
+            return budgetCycleRange(period, cycleAnchor, cycleDay, firstDay, startWeekOnMonday, customStartEpochDay)
+        }
         return when (period) {
             BudgetPeriod.DAILY -> referenceDate to referenceDate
             BudgetPeriod.YEARLY -> LocalDate.of(referenceDate.year, 1, 1) to LocalDate.of(referenceDate.year, 12, 31)
@@ -847,6 +912,9 @@ object DimeAnalytics {
             .filter { it.type == TransactionType.EXPENSE }
             .filter { it.dateEpochDay in startEpoch..endEpoch }
             .filter { budget.sourceAccountId == null || it.accountId == budget.sourceAccountId }
+            // Held money and hidden accounts are never the user's spending.
+            .filter { categoriesById[it.categoryId]?.systemKey != Category.SYSTEM_KEY_HELD }
+            .filter { it.accountId == null || it.accountId !in hiddenAccountIds || isBorrowedSpending(it, categoriesById) }
             .filter { tx ->
                 if (budget.categoryId != null) {
                     tx.categoryId == budget.categoryId
@@ -881,16 +949,17 @@ object DimeAnalytics {
                 .filter { it.type == TransactionType.INCOME }
                 .filter { it.dateEpochDay in startEpoch..min(endEpoch, refEpoch) }
                 .filter { budget.sourceAccountId == null || it.accountId == budget.sourceAccountId }
-                .filter { categoriesById[it.categoryId]?.systemKey != Category.SYSTEM_KEY_DEBT }
+                .filter { isOwnEntry(it, categoriesById) }
                 .sumOf { it.amount }
         } else 0.0
         val effectiveLimit = budget.limitAmount + addedIncome
 
         val remaining = effectiveLimit - spent
         val totalDaysInPeriod = max(1, (endEpoch - startEpoch + 1).toInt())
-        val elapsedDays = (referenceDate.toEpochDay() - startEpoch + 1).toInt().coerceIn(1, totalDaysInPeriod)
+        val notStarted = referenceDate.isBefore(start)
+        val elapsedDays = if (notStarted) 0 else (referenceDate.toEpochDay() - startEpoch + 1).toInt().coerceIn(1, totalDaysInPeriod)
         val elapsedRatio = (elapsedDays.toFloat() / totalDaysInPeriod.toFloat()).coerceIn(0f, 1f)
-        val daysLeft = max(1, ChronoUnit.DAYS.between(referenceDate, end).toInt() + 1)
+        val daysLeft = max(1, ChronoUnit.DAYS.between(if (notStarted) start else referenceDate, end).toInt() + 1)
         val dailySafe = if (remaining > 0) remaining / daysLeft else 0.0
         val ratio = if (effectiveLimit > 0) (spent / effectiveLimit).toFloat() else 0f
 
@@ -910,7 +979,8 @@ object DimeAnalytics {
             cycleRangeLabel = formatCycleRange(start, end),
             scheduled = scheduled,
             lentOut = lentOut,
-            addedIncome = addedIncome
+            addedIncome = addedIncome,
+            notStarted = notStarted
         )
     }
 

@@ -78,7 +78,13 @@ private const val CARD_ACCOUNTS = 2
  * [AccountsSheet] with everything else.
  */
 @Composable
-internal fun AccountsCard(accounts: List<Account>, settings: AppSettings, onOpen: () -> Unit, onNewAccount: () -> Unit, onMoveMoney: () -> Unit) {
+internal fun AccountsCard(
+    accounts: List<Account>, settings: AppSettings, onOpen: () -> Unit, onNewAccount: () -> Unit, onMoveMoney: () -> Unit,
+) {
+    // The eye leaves an account out of the total; held money is shown apart from the user's own.
+    val counted = accounts.filter { it.included }
+    val heldTotal = counted.filter { it.isHeld }.sumOf { it.balance }
+    val hiddenCount = accounts.size - counted.size
     val colors = BaryaTheme.colors
     fun money(v: Double) = DimeAnalytics.formatCurrency(v, settings.currency)
     if (accounts.isEmpty()) {
@@ -104,7 +110,18 @@ internal fun AccountsCard(accounts: List<Account>, settings: AppSettings, onOpen
                     Text("Accounts", style = appFont(15, FontWeight.SemiBold), color = colors.subtitleText, maxLines = 1)
                     Icon(painterResource(R.drawable.ic_sf_chevron_right), null, tint = colors.subtitleText, modifier = Modifier.size(6.dp, 10.dp))
                 }
-                com.dime.tracker.ui.components.DimeDualAmountText(DimeAnalytics.splitCurrency(accounts.sumOf { it.balance }, settings.currency), appFont(28, FontWeight.SemiBold))
+                com.dime.tracker.ui.components.DimeDualAmountText(DimeAnalytics.splitCurrency(counted.sumOf { it.balance }, settings.currency), appFont(28, FontWeight.SemiBold))
+                val parts = buildList {
+                    if (kotlin.math.abs(heldTotal) > 0.005) add("${money(heldTotal)} managed for others")
+                    if (hiddenCount > 0) add(if (hiddenCount == 1) "1 account excluded" else "$hiddenCount accounts excluded")
+                }
+                if (parts.isNotEmpty()) Text(
+                    parts.joinToString(" · "),
+                    style = appFont(14, FontWeight.Medium),
+                    color = colors.subtitleText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             if (accounts.size > 1) GlassIconButton(R.drawable.ic_sf_arrow_left_arrow_right, "Move Money", onMoveMoney, iconSize = 18.dp)
             // With one account the total is its balance, so its name is enough.
@@ -168,7 +185,10 @@ internal fun AccountsSheet(
     onEdit: (Account) -> Unit,
     onMoveMoney: () -> Unit,
     onUndoTransfer: (Transfer) -> Unit,
+    /** The eye on a row: counts the account in the total, budgets and insights, or leaves it out. */
+    onToggleIncluded: (Account) -> Unit = {},
 ) {
+    val heldForOthers = accounts.filter { it.isHeld && it.included }.sumOf { it.balance }
     val colors = BaryaTheme.colors
     var undoing by remember { mutableStateOf<Transfer?>(null) }
     var allTransfers by remember { mutableStateOf(false) }
@@ -191,28 +211,49 @@ internal fun AccountsSheet(
                     .verticalScroll(rememberScrollState())
             ) {
                 Column(Modifier.padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    val accountsTotal = accounts.sumOf { it.balance }
+                    val accountsTotal = accounts.filter { it.included }.sumOf { it.balance }
                     Text("Total Balance", style = appFont(15, FontWeight.SemiBold), color = colors.subtitleText)
                     com.dime.tracker.ui.components.DimeDualAmountText(DimeAnalytics.splitCurrency(accountsTotal, settings.currency), appFont(34, FontWeight.SemiBold))
-                    if (savedInGoals > 0.005 || kotlin.math.abs(netDebtPosition) > 0.005) {
-                        val netWorth = accountsTotal + savedInGoals + netDebtPosition
-                        val parts = buildList {
-                            if (savedInGoals > 0.005) add("${money(savedInGoals)} in goals")
-                            if (kotlin.math.abs(netDebtPosition) > 0.005) {
-                                val sign = if (netDebtPosition > 0) "+" else ""
-                                add("$sign${money(netDebtPosition)} net debts")
+                }
+                // Net Worth and what goes into it, one line each, amounts lined up on the right.
+                val parts = buildList {
+                    if (kotlin.math.abs(heldForOthers) > 0.005) add("Managed funds" to -heldForOthers)
+                    if (savedInGoals > 0.005) add("In goals" to savedInGoals)
+                    if (kotlin.math.abs(netDebtPosition) > 0.005) add("Net debts" to netDebtPosition)
+                }
+                if (parts.isNotEmpty()) {
+                    val netWorth = accounts.filter { it.included }.sumOf { it.balance } + parts.sumOf { it.second }
+                    Column(card.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        @Composable
+                        fun Line(label: String, value: Double, strong: Boolean, signed: Boolean) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    label,
+                                    style = appFont(if (strong) 17 else 15, if (strong) FontWeight.SemiBold else FontWeight.Medium),
+                                    color = if (strong) colors.primaryText else colors.subtitleText,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    if (signed) DimeAnalytics.formatCurrency(value, settings.currency, signed = true) else money(value),
+                                    style = appFont(if (strong) 17 else 15, if (strong) FontWeight.SemiBold else FontWeight.Medium),
+                                    color = when {
+                                        strong -> colors.primaryText
+                                        value < 0 -> colors.alertRed
+                                        else -> colors.subtitleText
+                                    },
+                                    maxLines = 1
+                                )
                             }
                         }
-                        Text(
-                            "Net Worth: ${money(netWorth)} (${parts.joinToString(" · ")})",
-                            style = appFont(14, FontWeight.Medium),
-                            color = colors.subtitleText
-                        )
+                        Line("Net Worth", netWorth, strong = true, signed = false)
+                        Box(Modifier.fillMaxWidth().height(0.5.dp).background(colors.primaryText.copy(alpha = 0.1f)))
+                        Line("Accounts", accounts.filter { it.included }.sumOf { it.balance }, strong = false, signed = false)
+                        parts.forEach { (label, value) -> Line(label, value, strong = false, signed = true) }
                     }
                 }
                 if (accounts.isNotEmpty()) Column(card.padding(vertical = 6.dp)) {
                     accounts.forEachIndexed { i, account ->
-                        AccountRow(account, ::money) { onEdit(account) }
+                        AccountRow(account, ::money, onToggleIncluded = { onToggleIncluded(account) }) { onEdit(account) }
                         if (i < accounts.lastIndex) {
                             Box(Modifier.padding(start = 72.dp).fillMaxWidth().height(0.5.dp).background(colors.primaryText.copy(alpha = 0.1f)))
                         }
@@ -250,7 +291,7 @@ internal fun AccountsSheet(
 }
 
 @Composable
-internal fun AccountRow(account: Account, money: (Double) -> String, onClick: () -> Unit) {
+internal fun AccountRow(account: Account, money: (Double) -> String, onToggleIncluded: (() -> Unit)? = null, onClick: () -> Unit) {
     val colors = BaryaTheme.colors
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -267,15 +308,32 @@ internal fun AccountRow(account: Account, money: (Double) -> String, onClick: ()
         ) { Text(account.type.emoji, style = appFont(20)) }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(account.name, style = appFont(17, FontWeight.Medium), color = colors.primaryText, maxLines = 1)
-            val sub = if (account.lastDigits.isNotBlank()) "${account.type.label} •••• ${account.lastDigits}" else account.type.label
-            Text(sub, style = appFont(15), color = colors.subtitleText, maxLines = 1)
+            val base = if (account.lastDigits.isNotBlank()) "${account.type.label} •••• ${account.lastDigits}" else account.type.label
+            val sub = buildList {
+                add(base)
+                if (account.isHeld) add("Managed")
+                if (!account.included) add("Excluded")
+            }.joinToString(" · ")
+            Text(sub, style = appFont(15), color = colors.subtitleText, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Text(
             money(account.balance),
             style = appFont(17, FontWeight.SemiBold),
-            color = if (account.balance < 0) colors.alertRed else colors.primaryText,
+            color = when {
+                !account.included -> colors.subtitleText
+                account.balance < 0 -> colors.alertRed
+                else -> colors.primaryText
+            },
             maxLines = 1
         )
+        if (onToggleIncluded != null) androidx.compose.material3.IconButton(onClick = onToggleIncluded) {
+            Icon(
+                painterResource(if (account.included) R.drawable.ic_sf_eye else R.drawable.ic_sf_eye_slash),
+                contentDescription = if (account.included) "Exclude from totals and budgets" else "Include in totals and budgets",
+                tint = colors.subtitleText,
+                modifier = Modifier.size(22.dp, 17.dp)
+            )
+        }
     }
 }
 
@@ -286,7 +344,8 @@ internal fun UndoTransferDialog(transfer: Transfer, accounts: List<Account>, mon
         onDismissRequest = onDismiss,
         title = { Text("Undo Transfer?") },
         text = {
-            Text("${money(transfer.amount)} goes back from ${accounts.nameOf(transfer.toAccountId)} to ${accounts.nameOf(transfer.fromAccountId)}, and the transfer is removed.")
+            Text("${money(transfer.amount)} goes back from ${accounts.nameOf(transfer.toAccountId)} to ${accounts.nameOf(transfer.fromAccountId)}, and the transfer is removed." +
+                if (transfer.debtId != null) " The debt recorded with it and its payments are also removed." else "")
         },
         dismissButton = { DimeTextButton(onClick = onDismiss) { Text("Cancel") } },
         confirmButton = {
@@ -326,7 +385,17 @@ private fun TransferRow(transfer: Transfer, fromName: String, toName: String, mo
 }
 
 @Composable
-internal fun AccountEditor(initial: Account, currencySymbol: String, onDismiss: () -> Unit, onSave: (Account) -> Unit, onDelete: (() -> Unit)?, customTypes: List<AccountType> = emptyList()) {
+internal fun AccountEditor(
+    initial: Account, currencySymbol: String, onDismiss: () -> Unit, onSave: (Account) -> Unit, onDelete: (() -> Unit)?,
+    customTypes: List<AccountType> = emptyList(),
+    /** Budgets that count this account alone; they count every account once it's deleted. */
+    budgetsOnIt: Int = 0,
+    /** What the user still owes this managed account. */
+    owedToIt: Double = 0.0,
+) {
+    var isHeld by remember(initial.id) { mutableStateOf(initial.isHeld) }
+    // A new held account starts left out of the totals and budgets; the user can count it.
+    var included by remember(initial.id) { mutableStateOf(initial.included) }
     val colors = BaryaTheme.colors
     var name by remember(initial.id) { mutableStateOf(initial.name) }
     var type by remember(initial.id) { mutableStateOf(initial.type) }
@@ -363,6 +432,62 @@ internal fun AccountEditor(initial: Account, currencySymbol: String, onDismiss: 
                         )
                     }
                 }
+                com.dime.tracker.ui.dime.FormCard {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            "Ownership", style = appFont(17), color = colors.primaryText, maxLines = 1,
+                            autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = 17.sp),
+                            modifier = Modifier.weight(1f)
+                        )
+                        listOf(false to "Personal", true to "Managed").forEach { (held, label) ->
+                            val on = isHeld == held
+                            Box(
+                                Modifier.clip(RoundedCornerShape(12.dp))
+                                    .background(if (on) colors.darkBackground else colors.primaryText.copy(alpha = 0.08f))
+                                    .clickable(role = Role.RadioButton) {
+                                        if (isHeld != held && initial.id == 0L) included = !held
+                                        isHeld = held
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 8.dp)
+                            ) { Text(label, style = appFont(15, FontWeight.SemiBold), color = if (on) colors.lightIcon else colors.primaryText) }
+                        }
+                    }
+                    com.dime.tracker.ui.dime.FormDivider()
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        Text("Include in Totals and Budgets", style = appFont(17), color = colors.primaryText, modifier = Modifier.weight(1f))
+                        com.dime.tracker.ui.dime.DimeSwitch(checked = included, onCheckedChange = { included = it })
+                    }
+                }
+                com.dime.tracker.ui.dime.FormNote(
+                    when {
+                        isHeld && !included -> "Funds managed on behalf of another party. Transactions appear in the Log but are excluded from totals, budgets and insights."
+                        isHeld -> "Funds managed on behalf of another party, included in totals and budgets."
+                        !included -> "Excluded from totals, budgets and insights. Transactions still appear in the Log."
+                        else -> "Personal funds, included in totals and budgets."
+                    }
+                )
+                if (isHeld && initial.isHeld && initial.id != 0L) {
+                    com.dime.tracker.ui.dime.FormCard {
+                        @Composable
+                        fun Line(label: String, value: Double) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(label, style = appFont(15, FontWeight.Medium), color = colors.subtitleText, modifier = Modifier.weight(1f))
+                                Text(money(value, currencySymbol), style = appFont(15, FontWeight.Medium), color = colors.primaryText, maxLines = 1)
+                            }
+                        }
+                        Column(Modifier.padding(vertical = 6.dp)) {
+                            Line("In this account", initial.balance)
+                            Line("Owed by you", owedToIt)
+                        }
+                    }
+                }
                 if (onDelete != null) {
                     DimeTextButton(onClick = { confirmDelete = true }) { Text("Delete Account", color = colors.alertRed) }
                 }
@@ -371,7 +496,7 @@ internal fun AccountEditor(initial: Account, currencySymbol: String, onDismiss: 
         dismissButton = { DimeTextButton(onClick = onDismiss) { Text("Cancel") } },
         confirmButton = {
             DimeTextButton(enabled = valid, onClick = {
-                onSave(initial.copy(name = name.trim(), type = type, balance = balanceValue ?: 0.0, colorHex = color, lastDigits = if (showsDigits) digits else ""))
+                onSave(initial.copy(name = name.trim(), type = type, balance = balanceValue ?: 0.0, colorHex = color, lastDigits = if (showsDigits) digits else "", isHeld = isHeld, included = included))
             }) { Text("Save") }
         }
     )
@@ -386,14 +511,22 @@ internal fun AccountEditor(initial: Account, currencySymbol: String, onDismiss: 
         } else {
             "This only removes it from Accounts. Your transactions and transfers stay."
         }
+        val budgetNote = when (budgetsOnIt) {
+            0 -> ""
+            1 -> " The budget that counts only ${initial.name} will count all accounts instead."
+            else -> " The $budgetsOnIt budgets that count only ${initial.name} will count all accounts instead."
+        }
         com.dime.tracker.ui.dime.DeleteDialog(
             title = "Delete Account?",
-            message = balanceWarning,
+            message = balanceWarning + budgetNote,
             onDismiss = { confirmDelete = false },
             onDelete = onDelete
         )
     }
 }
+
+private fun money(value: Double, symbol: String): String =
+    (if (value < -0.005) "-" else "") + symbol + DimeAnalytics.groupThousands(DimeAnalytics.amountInputText(kotlin.math.abs(value)))
 
 /** The account's type: the built-in ones, the user's own, and making a new one. */
 @Composable
@@ -439,8 +572,12 @@ internal fun TransferDialog(
     currencySymbol: String,
     money: (Double) -> String,
     onDismiss: () -> Unit,
-    onMove: (Account, Account, Double) -> Unit,
+    /** What the user still owes a managed account. */
+    owedTo: (Long) -> Double = { 0.0 },
+    /** The last value: whether to record what was moved as owed back to the managed account it left. */
+    onMove: (Account, Account, Double, Boolean) -> Unit,
 ) {
+    var asDebt by remember { mutableStateOf(true) }
     val colors = BaryaTheme.colors
     var fromId by remember { mutableStateOf(accounts.firstOrNull()?.id) }
     var toId by remember { mutableStateOf(accounts.getOrNull(1)?.id) }
@@ -478,12 +615,30 @@ internal fun TransferDialog(
                 if (from.type.source != MoneySource.CREDIT_CARD && value > from.balance + 0.005) {
                     Text("This will bring ${from.name} below ${currencySymbol}0.", style = appFont(15, FontWeight.Medium), color = colors.alertRed)
                 }
+                if (from.isHeld && to != null && !to.isHeld) {
+                    com.dime.tracker.ui.dime.FormCard {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
+                        ) {
+                            Text("Record as Debt", style = appFont(17), color = colors.primaryText, modifier = Modifier.weight(1f))
+                            com.dime.tracker.ui.dime.DimeSwitch(checked = asDebt, onCheckedChange = { asDebt = it })
+                        }
+                    }
+                    com.dime.tracker.ui.dime.FormNote(
+                        if (asDebt) "This amount will be recorded as owed to ${from.name} under Debts › I Owe."
+                        else "No debt will be recorded. ${from.name} will simply hold less."
+                    )
+                }
+                if (to != null && to.isHeld && !from.isHeld && owedTo(to.id) > 0.005) com.dime.tracker.ui.dime.FormNote(
+                    "This does not reduce what you owe ${to.name}. To repay a debt, record the payment under Debts."
+                )
             }
         },
         dismissButton = { DimeTextButton(onClick = onDismiss) { Text("Cancel") } },
         // The button names the exact amount, so what will move is never in doubt.
         confirmButton = {
-            DimeTextButton(enabled = valid, onClick = { if (to != null) onMove(from, to, value) }) {
+            DimeTextButton(enabled = valid, onClick = { if (to != null) onMove(from, to, value, from.isHeld && !to.isHeld && asDebt) }) {
                 Text(if (value > 0.0) "Move ${money(value)}" else "Move", maxLines = 1)
             }
         }

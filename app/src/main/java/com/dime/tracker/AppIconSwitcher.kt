@@ -12,13 +12,14 @@ import com.dime.tracker.model.ThemeMode
  * close it.
  */
 object AppIconSwitcher {
-    private val aliases = listOf("LauncherDark", "LauncherLight", "LauncherPink")
+    private val aliases = listOf("LauncherDark", "LauncherLight", "LauncherPink", "LauncherCoastal")
 
     fun apply(context: Context, mode: ThemeMode) {
         // Only swap aliases for explicit themes; SYSTEM keeps the manifest default so day/night
         // transitions don't disable the active launcher alias and drop home-screen shortcuts.
         val wanted = when (mode) {
             ThemeMode.PINK -> "LauncherPink"
+            ThemeMode.COASTAL -> "LauncherCoastal"
             ThemeMode.LIGHT -> "LauncherLight"
             ThemeMode.DARK, ThemeMode.SYSTEM -> "LauncherDark"
         }

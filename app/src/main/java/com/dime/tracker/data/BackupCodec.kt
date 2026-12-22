@@ -7,6 +7,7 @@ import com.dime.tracker.model.BudgetPeriod
 import com.dime.tracker.model.Category
 import com.dime.tracker.model.Debt
 import com.dime.tracker.model.DebtDirection
+import com.dime.tracker.model.DebtPart
 import com.dime.tracker.model.RepeatCycle
 import com.dime.tracker.model.Transaction
 import com.dime.tracker.model.TransactionType
@@ -19,10 +20,13 @@ import org.json.JSONObject
  *
  * Format 2 adds transfers between accounts. Older versions of the app refuse it rather than restore balances
  * without the transfers that lead to them; format 1 backups still restore here.
+ *
+ * Format 3 marks accounts that hold someone else's money or are left out of the totals. Older versions refuse it
+ * rather than count money kept for someone else as the user's own money.
  */
 object BackupCodec {
     private const val FORMAT = "barya-backup"
-    private const val VERSION = 2
+    private const val VERSION = 3
 
     /** [accounts], [goals] and [transfers] are null when a backup has none of them (made before they existed). */
     data class Snapshot(
@@ -58,7 +62,8 @@ object BackupCodec {
                         .put("date", t.dateEpochDay).put("createdAt", t.createdAtMillis)
                         .put("repeat", t.repeatCycle.name)
                         .putOpt("templateId", t.templateId).putOpt("accountId", t.accountId)
-                        .putOpt("lastGenerated", t.lastGeneratedEpochDay))
+                        .putOpt("lastGenerated", t.lastGeneratedEpochDay)
+                        .putOpt("debtId", t.debtId).putOpt("debtPart", t.debtPart?.name).putOpt("debtPair", t.debtPair))
                 }
             })
             .put("budgets", JSONArray().apply {
@@ -78,7 +83,7 @@ object BackupCodec {
                         .put("total", d.totalAmount).put("paid", d.paidAmount)
                         .put("direction", d.direction.name).put("created", d.createdEpochDay)
                         .putOpt("due", d.dueEpochDay).put("settled", d.isSettled)
-                        .putOpt("paidBeforeSettle", d.paidBeforeSettle))
+                        .putOpt("paidBeforeSettle", d.paidBeforeSettle).putOpt("managedAccount", d.managedAccountId))
                 }
             })
         snapshot.accounts?.let { list ->
@@ -92,7 +97,8 @@ object BackupCodec {
                 list.forEach { t ->
                     put(JSONObject()
                         .put("id", t.id).put("from", t.fromAccountId).put("to", t.toAccountId)
-                        .put("amount", t.amount).put("date", t.dateEpochDay).put("createdAt", t.createdAtMillis))
+                        .put("amount", t.amount).put("date", t.dateEpochDay).put("createdAt", t.createdAtMillis)
+                        .putOpt("debtId", t.debtId))
                 }
             })
         }
@@ -148,7 +154,10 @@ object BackupCodec {
                     repeatCycle = runCatching { RepeatCycle.valueOf(o.optString("repeat")) }.getOrDefault(RepeatCycle.NONE),
                     templateId = o.optLongOrNull("templateId"),
                     lastGeneratedEpochDay = o.optLongOrNull("lastGenerated"),
-                    accountId = o.optLongOrNull("accountId")
+                    accountId = o.optLongOrNull("accountId"),
+                    debtId = o.optLongOrNull("debtId"),
+                    debtPart = runCatching { DebtPart.valueOf(o.optString("debtPart")) }.getOrNull(),
+                    debtPair = o.optLongOrNull("debtPair")
                 )
             }
             val budgets = root.optJSONArray("budgets")?.objects().orEmpty().map { o ->
@@ -176,7 +185,8 @@ object BackupCodec {
                     direction = runCatching { DebtDirection.valueOf(o.optString("direction")) }.getOrDefault(DebtDirection.OWED_TO_ME),
                     createdEpochDay = o.getLong("created"), dueEpochDay = o.optLongOrNull("due"),
                     isSettled = o.optBoolean("settled"),
-                    paidBeforeSettle = o.optDoubleOrNull("paidBeforeSettle")?.takeIf { it.isFinite() && it >= 0.0 }
+                    paidBeforeSettle = o.optDoubleOrNull("paidBeforeSettle")?.takeIf { it.isFinite() && it >= 0.0 },
+                    managedAccountId = o.optLongOrNull("managedAccount")
                 )
             }
             // Accounts and goals are in backups since 4.0; an item that can't be read is skipped, as it always was.
@@ -187,7 +197,8 @@ object BackupCodec {
                 require(amount.isFinite() && amount > 0.0) { "Invalid transfer amount in backup" }
                 Transfer(
                     id = o.getLong("id"), fromAccountId = o.getLong("from"), toAccountId = o.getLong("to"),
-                    amount = amount, dateEpochDay = o.getLong("date"), createdAtMillis = o.optLong("createdAt")
+                    amount = amount, dateEpochDay = o.getLong("date"), createdAtMillis = o.optLong("createdAt"),
+                    debtId = o.optLongOrNull("debtId")
                 )
             }
             val goalMoves = root.optJSONArray("goalMoves")?.objects()?.map { o ->

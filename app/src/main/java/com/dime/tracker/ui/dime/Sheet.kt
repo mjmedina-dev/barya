@@ -51,7 +51,7 @@ import com.dime.tracker.ui.dime.t
 import kotlinx.coroutines.launch
 
 /** What iOS 26's glass sheets look like over the dimmed page. */
-val DimeColors.sheetBackground: Color get() = primaryText.copy(alpha = 0.07f).compositeOver(primaryBackground)
+val DimeColors.sheetBackground: Color get() = primaryText.copy(alpha = 0.07f).compositeOver(if (isDark) primaryBackground else budgetBackground)
 
 /** The dimming behind a sheet, as on iOS. */
 val SheetScrim = Color.Black.copy(alpha = 0.12f)
@@ -80,6 +80,11 @@ fun DimeSheet(onDismiss: () -> Unit, swipeToClose: Boolean = true, keyboardOver:
         scrimColor = SheetScrim,
         dragHandle = null,
         contentWindowInsets = { WindowInsets(0) },
+        // The sheet itself is clear, so without this the clock and icons above it would be black on a dark page.
+        properties = androidx.compose.material3.ModalBottomSheetProperties(
+            isAppearanceLightStatusBars = !Dime.colors.isDark,
+            isAppearanceLightNavigationBars = !Dime.colors.isDark
+        ),
     ) {
         val shape = RoundedCornerShape(38.dp)
         if (keyboardOver) KeyboardOverSheet()
@@ -146,7 +151,7 @@ fun ConfirmationSheet(
     val colors = Dime.colors
     ConfirmationSheet(title, message, onDismiss) { dismiss ->
         choices()
-        if (destructive) CapsuleButton(destructiveTitle, Color.White, colors.alertRed, onConfirm)
+        if (destructive) CapsuleButton(destructiveTitle, Color.White, Color(0xFFD03027), onConfirm)
         else CapsuleButton(destructiveTitle, colors.lightIcon, colors.darkBackground, onConfirm)
         CapsuleButton(t("Cancel"), colors.primaryText, colors.glassTint, dismiss)
     }

@@ -1,6 +1,8 @@
 // Barya's Material dialogs, drawn as Dime's sheets (Dime's Android port, rafsoh/dimeApp, components/Sheet.kt). GPL-3.0.
 package com.dime.tracker.ui.dime
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -177,7 +179,8 @@ fun DimeDatePickerDialog(
         confirmButton = confirmButton,
         dismissButton = dismissButton,
         modifier = modifier,
-        text = { Column { content() } },
+        // A month is taller than a phone on its side.
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) { content() } },
     )
 }
 
@@ -210,13 +213,17 @@ fun DimeTextButton(
     val c = Dime.colors
     val primary = primary || LocalPrimaryAction.current
     val custom = colors?.contentColor?.takeIf { it != Color.Unspecified && it != Color.Transparent }
+    // A main button that can't be used yet turns pale with dark text, instead of faint text on the full colour.
+    val waiting = !enabled && primary && custom == null
     val foreground = when {
         custom != null -> custom
+        waiting -> c.primaryText.copy(alpha = 0.65f)
         primary -> c.lightIcon
         else -> c.primaryText
     }
     val fill = when {
         custom != null && primary -> custom.copy(alpha = 0.2f)
+        waiting -> c.darkBackground.copy(alpha = 0.18f)
         primary -> c.darkBackground
         else -> null
     }
@@ -229,7 +236,7 @@ fun DimeTextButton(
             .then(if (fill != null) Modifier.clip(CircleShape).background(fill) else Modifier.glass(CircleShape))
             .clip(CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .alpha(if (enabled) 1f else 0.5f)
+            .alpha(if (enabled || waiting) 1f else 0.5f)
             .padding(contentPadding),
     ) {
         CompositionLocalProvider(

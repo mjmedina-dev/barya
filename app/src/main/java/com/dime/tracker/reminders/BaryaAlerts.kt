@@ -23,8 +23,9 @@ import kotlin.math.abs
 /** Builds and posts every notification the app shows. */
 object BaryaAlerts {
 
+    private val START_DATE = java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale.US)
     private const val ID_CHECK_IN = 4101
-    private const val ID_BUDGET_ALERT_BASE = 4300
+    private const val ID_BUDGET_ALERT_BASE = 10_000 // Clear of the ids below, however many budgets there have been.
     private const val ID_BILLS = 4401
     private const val ID_DEBTS = 4402
     private const val ID_BACKUP = 4403
@@ -152,7 +153,9 @@ object BaryaAlerts {
             )
             val budgetName = status.category?.name ?: context.getString(R.string.budget_overall)
             val rem = DimeAnalytics.formatCurrency(abs(status.remaining), currency)
-            val msg = if (status.isOverBudget) {
+            val msg = if (status.notStarted) {
+                context.getString(R.string.checkin_starts_body, budgetName, status.cycleStart.format(START_DATE))
+            } else if (status.isOverBudget) {
                 context.getString(R.string.checkin_over_body, budgetName, rem, status.cycleRangeLabel)
             } else {
                 context.getString(

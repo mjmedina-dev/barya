@@ -40,6 +40,10 @@ data class Account(
     val colorHex: Long = 0xFF279AF4L,
     /** Last four digits of a card or account number, if the user wants them shown. */
     val lastDigits: String = "",
+    /** Money the user keeps for someone else (a group fund, collections, a client's money): never the user's own. */
+    val isHeld: Boolean = false,
+    /** Counted in the accounts total and in budgets and insights; the eye on the account switches it. */
+    val included: Boolean = true,
 )
 
 /** A savings goal: what it's for, how much it needs, and how much is put aside so far. */
@@ -83,6 +87,8 @@ data class Transfer(
     val amount: Double,
     val dateEpochDay: Long = LocalDate.now().toEpochDay(),
     val createdAtMillis: Long = System.currentTimeMillis(),
+    /** The debt this money was borrowed under; null for any other transfer. */
+    val debtId: Long? = null,
 )
 
 /**
@@ -98,6 +104,8 @@ internal object AccountsAndGoalsJson {
             balance = o.optDouble("balance", 0.0).takeIf { it.isFinite() } ?: 0.0,
             colorHex = o.optLong("color", 0xFF279AF4L),
             lastDigits = o.optString("digits", ""),
+            isHeld = o.optBoolean("held", false),
+            included = o.optBoolean("included", true),
         )
     }.getOrNull()
 
@@ -117,6 +125,7 @@ internal object AccountsAndGoalsJson {
     fun toJson(a: Account): JSONObject = JSONObject()
         .put("id", a.id).put("name", a.name).put("type", a.type.key)
         .put("balance", a.balance).put("color", a.colorHex).put("digits", a.lastDigits)
+        .put("held", a.isHeld).put("included", a.included)
 
     fun toJson(g: Goal): JSONObject = JSONObject()
         .put("id", g.id).put("name", g.name).put("emoji", g.emoji).put("color", g.colorHex)

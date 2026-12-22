@@ -7,6 +7,7 @@
         <exclude domain="database" path="dime_tracker.db-shm" />
         <exclude domain="sharedpref" path="dime_settings.xml" />
         <exclude domain="sharedpref" path="barya_widgets.xml" />
+        <exclude domain="sharedpref" path="barya_welcome.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="database" path="dime_tracker.db" />
@@ -14,5 +15,6 @@
         <exclude domain="database" path="dime_tracker.db-shm" />
         <exclude domain="sharedpref" path="dime_settings.xml" />
         <exclude domain="sharedpref" path="barya_widgets.xml" />
+        <exclude domain="sharedpref" path="barya_welcome.xml" />
     </device-transfer>
 </data-extraction-rules>

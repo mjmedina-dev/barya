@@ -106,13 +106,15 @@ private class FakeBaryaRepository : BaryaRepository {
     override fun deleteAccount(accountId: Long) {
         accounts.value = accounts.value.filterNot { it.id == accountId }
     }
-    override fun saveStartingSetup(accounts: List<Account>, budget: Budget?) {
+    override fun saveStartingSetup(accounts: List<Account>, budget: Budget?, replacing: List<Long>, onSaved: (List<Long>) -> Unit) {
+        this.accounts.value = this.accounts.value.filterNot { it.id in replacing }
         val ids = accounts.map { a ->
             val id = (this.accounts.value.maxOfOrNull { it.id } ?: 0L) + 1L
             this.accounts.value = this.accounts.value + a.copy(id = id)
             id
         }
         if (budget != null) saveBudget(budget.copy(sourceAccountId = ids.singleOrNull()))
+        onSaved(ids)
     }
     override fun moveMoney(fromAccountId: Long, toAccountId: Long, amount: Double, today: LocalDate, onMoved: (Transfer) -> Unit) {
         val transfer = Transfer(
@@ -246,6 +248,35 @@ class DimeAnalyticsTest {
         assertEquals(12f / 31f, status.elapsedPeriodRatio, 0.01f)
         assertEquals(200.0, status.dailySafeAllowance, 0.01)
         assertFalse(status.isOverBudget)
+    }
+
+    /** Picked on 21 Dec, a budget starting on the 22nd can wait for 22 Dec instead of falling back to 22 Nov. */
+    @Test
+    fun budgetSetToBeginLater_countsNothingUntilItsFirstDay() {
+        val dec21 = LocalDate.of(2026, 12, 21)
+        val dec22 = LocalDate.of(2026, 12, 22)
+        val txs = listOf(dec21 to 100.0, dec22 to 40.0).mapIndexed { i, (date, amount) ->
+            Transaction(id = i + 1L, amount = amount, note = "", categoryId = 1L, type = TransactionType.EXPENSE, dateEpochDay = date.toEpochDay())
+        }
+        val monthly = Budget(categoryId = null, limitAmount = 3100.0, period = BudgetPeriod.MONTHLY, cycleDay = 22, customStartEpochDay = dec22.toEpochDay())
+        val custom = monthly.copy(period = BudgetPeriod.CUSTOM, cycleDay = 10)
+        fun on(budget: Budget, date: LocalDate) = DimeAnalytics.calculateBudgetStatus(budget, txs, categoriesById, date)
+
+        for ((budget, end) in listOf(monthly to LocalDate.of(2027, 1, 21), custom to LocalDate.of(2026, 12, 31))) {
+            val before = on(budget, dec21)
+            assertEquals(dec22 to end, before.cycleStart to before.cycleEnd)
+            assertTrue(before.notStarted)
+            assertEquals(0.0, before.spent, 0.01)
+            assertEquals(0f, before.elapsedPeriodRatio, 0.001f)
+            assertEquals((end.toEpochDay() - dec22.toEpochDay() + 1).toInt(), before.daysRemainingInPeriod)
+            val started = on(budget, dec22)
+            assertEquals(false, started.notStarted)
+            assertEquals(dec22, started.cycleStart)
+            assertEquals(40.0, started.spent, 0.01)
+        }
+        // It carries on as usual after that, and without a later start it's still the cycle already running.
+        assertEquals(LocalDate.of(2027, 1, 22), on(monthly, LocalDate.of(2027, 2, 3)).cycleStart)
+        assertEquals(LocalDate.of(2026, 11, 22), on(monthly.copy(customStartEpochDay = null), dec21).cycleStart)
     }
 
     @Test
@@ -724,9 +755,9 @@ class DimeAnalyticsTest {
             java.time.LocalDate.of(2026, 12, 25) to java.time.LocalDate.of(2027, 1, 8),
             range(java.time.LocalDate.of(2026, 12, 25))
         )
-        // Before the start date, the previous same-length cycle applies
+        // Before the start date it's the first cycle, still to come
         assertEquals(
-            java.time.LocalDate.of(2026, 11, 25) to java.time.LocalDate.of(2026, 12, 9),
+            start to java.time.LocalDate.of(2026, 12, 24),
             range(java.time.LocalDate.of(2026, 12, 1))
         )
     }

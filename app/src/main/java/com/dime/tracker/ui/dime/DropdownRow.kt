@@ -87,8 +87,11 @@ fun DropdownRow(
     }
 }
 
+/** Writes an amount in the app's currency; provided by Plan for its forms. */
+internal val LocalMoneyFormat = androidx.compose.runtime.staticCompositionLocalOf<((Double) -> String)?> { null }
+
 /**
- * Which account money comes from or goes to, as a [DropdownRow]; [none] names the choice of no account. Each shows
+ * Which account money comes from or goes to, as a [DropdownRow]; [none] names the choice of no account ([NO_ACCOUNT]). Each shows
  * its [balance], if given.
  */
 @Composable
@@ -96,8 +99,10 @@ internal fun AccountDropdown(
     label: String,
     accounts: List<Account>,
     selected: Long?,
-    none: String,
-    balance: ((Double) -> String)? = null,
+    none: String = NO_ACCOUNT,
+    /** Said beside [none] in the menu: what choosing it leaves out. */
+    noneDetail: String? = null,
+    balance: ((Double) -> String)? = LocalMoneyFormat.current,
     onSelect: (Long?) -> Unit,
 ) {
     val account = accounts.firstOrNull { it.id == selected }
@@ -111,9 +116,12 @@ internal fun AccountDropdown(
                 icon = { Text(a.type.emoji, style = appFont(17)) }
             )
         }
-        GlassPopoverRow(none, selected = account == null, onClick = { close(); onSelect(null) })
+        GlassPopoverRow(none, selected = account == null, subtitle = noneDetail, onClick = { close(); onSelect(null) })
     }
 }
+
+/** The choice of no account, wherever money could come from or go to one. */
+internal const val NO_ACCOUNT = "No Account"
 
 /** A date in a form, in the look of a [DropdownRow]. With [onClear], a set date can be taken off again. */
 @Composable

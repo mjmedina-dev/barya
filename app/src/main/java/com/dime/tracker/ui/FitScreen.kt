@@ -20,8 +20,9 @@ private const val MAX_FONT_SCALE = 1.15f
  * What to change in [base]'s configuration so the design fits a phone with its display zoom or font size turned up,
  * or null when it already does. Set on the activity rather than in Compose, so sheets and pop-ups get it too.
  */
-fun fitScreenOverride(base: Context): Configuration? {
-    val config = base.resources.configuration
+fun fitScreenOverride(base: Context): Configuration? = fitScreenOverride(base.resources.configuration)
+
+fun fitScreenOverride(config: Configuration): Configuration? {
     val short = min(config.screenWidthDp, config.screenHeightDp)
     val long = max(config.screenWidthDp, config.screenHeightDp)
     if (short <= 0 || config.densityDpi <= 0) return null

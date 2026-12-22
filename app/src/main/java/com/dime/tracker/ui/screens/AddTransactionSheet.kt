@@ -11,6 +11,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -46,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
@@ -78,6 +80,7 @@ import com.dime.tracker.ui.dime.DimeDatePicker
 import com.dime.tracker.ui.dime.DimeDatePickerDialog
 import com.dime.tracker.ui.dime.DimeTextButton
 import com.dime.tracker.ui.theme.BaryaTheme
+import com.dime.tracker.ui.theme.readableOn
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -100,7 +103,9 @@ fun AddTransactionSheet(
     onCreateCategory: (Category, (Long) -> Unit) -> Unit,
     accounts: List<com.dime.tracker.data.Account> = emptyList(),
     /** Ends the series that repeats from this entry. */
-    onStopRepeating: (Transaction) -> Unit = {}
+    onStopRepeating: (Transaction) -> Unit = {},
+    /** Saves a new entry on a held account and records it as owed back to that account (Debts › I Owe). */
+    onSaveAsDebt: (Transaction, com.dime.tracker.data.Account) -> Unit = { tx, _ -> onSave(tx) }
 ) {
     // The entry this one's series repeats from, itself or the one it was logged by, while it still repeats.
     val series = remember(editingTransaction, allTransactions) {
@@ -115,8 +120,12 @@ fun AddTransactionSheet(
     var accountId by rememberSaveable(editingTransaction?.id) {
         mutableStateOf(
             if (editingTransaction != null) editingTransaction.accountId
-            else allTransactions.firstOrNull { it.accountId != null && accounts.any { a -> a.id == it.accountId } }?.accountId
-                ?: accounts.firstOrNull()?.id
+            else {
+                // Managed accounts are only ever picked on purpose, so personal spending never lands on one by default.
+                val own = accounts.filter { !it.isHeld }
+                allTransactions.firstOrNull { own.any { a -> a.id == it.accountId } }?.accountId
+                    ?: own.firstOrNull()?.id ?: accounts.firstOrNull()?.id
+            }
         )
     }
     var accountMenu by remember { mutableStateOf(false) }
@@ -152,20 +161,36 @@ fun AddTransactionSheet(
     var showOperatorRow by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
-    val filteredCategories = remember(categories, type) {
-        categories.filter { it.type == type }
+    // An entry that belongs to a debt keeps its type, and a loan or payment its category too.
+    val typeLocked = editingTransaction?.debtPart != null
+    val categoryLocked = typeLocked && categories.any { it.id == editingTransaction?.categoryId && it.systemKey == Category.SYSTEM_KEY_DEBT }
+    val onManaged = accounts.any { it.id == accountId && it.isHeld }
+    // A new expense on a managed account, waiting for "is this a debt?".
+    var askDebt by remember { mutableStateOf<Pair<Transaction, com.dime.tracker.data.Account>?>(null) }
+    // Built-in categories are only set by their own flows: anything picked into them by hand would silently drop out of
+    // budgets and insights. Managed Funds is there for managed accounts, and an entry that already has one keeps it.
+    val filteredCategories = remember(categories, type, editingTransaction?.categoryId, onManaged) {
+        categories.filter {
+            it.type == type && (it.systemKey == null || it.id == editingTransaction?.categoryId ||
+                (onManaged && it.systemKey == Category.SYSTEM_KEY_HELD))
+        }.sortedByDescending { onManaged && it.systemKey == Category.SYSTEM_KEY_HELD }
     }
+    var categoryPicked by rememberSaveable(editingTransaction?.id, type) { mutableStateOf(false) }
 
     var selectedCategoryId by rememberSaveable(editingTransaction?.id, type) {
         val initialId = editingTransaction?.takeIf { it.type == type }?.categoryId
-            ?: filteredCategories.firstOrNull()?.id
+            ?: filteredCategories.firstOrNull { it.systemKey == null }?.id
             ?: 0L
         mutableLongStateOf(initialId)
     }
 
     LaunchedEffect(filteredCategories) {
         if (filteredCategories.none { it.id == selectedCategoryId }) {
-            selectedCategoryId = filteredCategories.firstOrNull()?.id ?: 0L
+            selectedCategoryId = filteredCategories.firstOrNull { it.systemKey == null }?.id ?: 0L
+        }
+        // Money coming into a managed account is managed funds, unless another category was chosen.
+        if (editingTransaction == null && onManaged && type == TransactionType.INCOME && !categoryPicked) {
+            filteredCategories.firstOrNull { it.systemKey == Category.SYSTEM_KEY_HELD }?.let { selectedCategoryId = it.id }
         }
     }
 
@@ -267,6 +292,8 @@ fun AddTransactionSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        // Wider than the page behind it, so none of that shows at the sides on a tablet or with the phone on its side.
+        sheetMaxWidth = 760.dp,
         dragHandle = null,
         containerColor = BaryaTheme.colors.primaryBackground,
         shape = RoundedCornerShape(topStart = 38.dp, topEnd = 38.dp)
@@ -275,14 +302,7 @@ fun AddTransactionSheet(
         com.dime.tracker.ui.dime.KeyboardOverSheet()
         val noteFocus = androidx.compose.ui.platform.LocalFocusManager.current
         val noteKeyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
+        val topBar: @Composable () -> Unit = {
             // 1:1 Dime Top Bar (`TransactionView.swift` lines 328–371)
             // A row, not a stack: with Delete showing too, the Expense/Income pill keeps clear of the buttons.
             Row(
@@ -298,7 +318,7 @@ fun AddTransactionSheet(
                 )
                 Spacer(Modifier.weight(1f).widthIn(min = 10.dp))
 
-                if (settings.incomeTracking || editingTransaction?.type == TransactionType.INCOME) {
+                if (!typeLocked && (settings.incomeTracking || editingTransaction?.type == TransactionType.INCOME)) {
                     GlassSegmentedPicker(
                         selection = type,
                         options = TransactionType.entries.map { it to it.label },
@@ -306,7 +326,7 @@ fun AddTransactionSheet(
                         )
                 } else {
                     Text(
-                        text = "Expense",
+                        text = type.label,
                         style = appFont(20, FontWeight.SemiBold),
                         color = BaryaTheme.colors.primaryText
                     )
@@ -327,49 +347,18 @@ fun AddTransactionSheet(
                         )
                     }
 
-                    Box {
-                        val recurringActive = repeatCycle != RepeatCycle.NONE
-                        DimeGlassCircleButton(
-                            iconRes = R.drawable.ic_sf_repeat,
-                            contentDescription = "Repeat cycle",
-                            containerColor = if (recurringActive) {
-                                BaryaTheme.colors.incomeGreen.copy(alpha = 0.2f)
-                            } else {
-                                BaryaTheme.colors.glassTint
-                            },
-                            iconTint = if (recurringActive) {
-                                BaryaTheme.colors.incomeGreen
-                            } else {
-                                BaryaTheme.colors.primaryText
-                            },
-                            onClick = { showRepeatMenu = true }
-                        )
-
-                        if (showRepeatMenu) GlassPopoverMenu(onDismiss = { showRepeatMenu = false }, alignment = Alignment.End) {
-                            RepeatCycle.entries.forEach { cycle ->
-                                GlassPopoverRow(
-                                    title = cycle.label,
-                                    selected = repeatCycle == cycle,
-                                    onClick = {
-                                        repeatCycle = cycle
-                                        showRepeatMenu = false
-                                    }
-                                )
-                            }
-                        }
-                    }
+                    // Keeps the Expense/Income pill in the middle.
+                    if (editingTransaction == null) Spacer(Modifier.size(44.dp))
                 }
             }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
+        }
+        val amountAndNote: @Composable (Modifier) -> Unit = { area ->
             // 1:1 Dime Number Display + Swipe Horizontal to toggle Expense/Income + Note input
             Column(
-                modifier = Modifier
-                    .weight(1f)
+                modifier = area
                     .fillMaxWidth()
                     .pointerInput(settings.incomeTracking) {
-                        if (!settings.incomeTracking) return@pointerInput
+                        if (!settings.incomeTracking || typeLocked) return@pointerInput
                         var totalDrag = 0f
                         detectHorizontalDragGestures(
                             onDragStart = { totalDrag = 0f },
@@ -379,35 +368,20 @@ fun AddTransactionSheet(
                                 else if (totalDrag < -90f) type = TransactionType.EXPENSE
                             }
                         )
-                    },
+                    }
+                    // Centred while it fits; on a short screen it scrolls instead of being cut.
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                // The amount takes only the room left beside the Delete button, shrinking to fit, so a long sum never
+                // pushes the button off the screen.
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
                 ) {
-                    if (settings.showCalculator) {
-                        DimeGlassCircleButton(
-                            iconRes = R.drawable.ic_sf_calculator,
-                            contentDescription = "Toggle calculator operators",
-                            size = 44.dp,
-                            iconSize = 18.dp,
-                            containerColor = if (showOperatorRow) {
-                                BaryaTheme.colors.darkBackground
-                            } else {
-                                BaryaTheme.colors.glassTint
-                            },
-                            iconTint = if (showOperatorRow) {
-                                BaryaTheme.colors.lightIcon
-                            } else {
-                                BaryaTheme.colors.subtitleText
-                            },
-                            onClick = { showOperatorRow = !showOperatorRow }
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                    }
-
+                    Spacer(Modifier.width(56.dp))
                     val hasInput = if (usingCentsShiftNow) centsBuffer > 0L else expression.isNotEmpty()
                     val displayDigits = if (usingCentsShiftNow) {
                         "%,.2f".format(Locale.US, centsBuffer / 100.0)
@@ -429,8 +403,11 @@ fun AddTransactionSheet(
                                 else -> 20
                             },
                             FontWeight.Bold
-                        ),
-                        digitColor = BaryaTheme.colors.primaryText.copy(alpha = if (hasInput) 1f else 0.3f)
+                        ).copy(textAlign = TextAlign.Center),
+                        digitColor = BaryaTheme.colors.primaryText.copy(alpha = if (hasInput) 1f else 0.3f),
+                        // A long sum goes onto a second line before it gets small.
+                        maxLines = if (hasOperator) 2 else 1,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
 
                     if (!usingCentsShiftNow && expression.isNotEmpty()) {
@@ -440,9 +417,10 @@ fun AddTransactionSheet(
                             contentDescription = "Delete last digit",
                             size = 44.dp,
                             iconSize = 20.dp,
+                            repeatOnHold = true,
                             onClick = ::backspace
                         )
-                    }
+                    } else Spacer(Modifier.width(56.dp)) // As wide as the button, so the amount stays in the middle.
                 }
 
                 if (hasOperator && evaluatedAmount > 0.0) {
@@ -457,15 +435,15 @@ fun AddTransactionSheet(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(0.7f)
-                        .height(44.dp),
+                        .height(46.dp)
+                        .padding(horizontal = 14.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     if (note.isEmpty()) {
-                        Text(
-                            text = "Note",
-                            style = appFont(17, FontWeight.Medium),
-                            color = BaryaTheme.colors.subtitleText.copy(alpha = 0.6f)
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            androidx.compose.material3.Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_sf_pencil), null, tint = BaryaTheme.colors.primaryText, modifier = Modifier.size(16.dp))
+                            Text("Add a note", style = appFont(17, FontWeight.Medium), color = BaryaTheme.colors.primaryText.copy(alpha = 0.75f))
+                        }
                     }
                     BasicTextField(
                         value = note,
@@ -481,10 +459,40 @@ fun AddTransactionSheet(
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (settings.showCalculator) DimeGlassCircleButton(
+                        iconRes = R.drawable.ic_sf_calculator,
+                        contentDescription = "Toggle calculator operators",
+                        size = 44.dp,
+                        iconSize = 18.dp,
+                        containerColor = if (showOperatorRow) BaryaTheme.colors.darkBackground else BaryaTheme.colors.glassTint,
+                        iconTint = if (showOperatorRow) BaryaTheme.colors.lightIcon else BaryaTheme.colors.primaryText,
+                        onClick = { showOperatorRow = !showOperatorRow }
+                    )
+                    Box {
+                        val repeats = repeatCycle != RepeatCycle.NONE
+                        DimeGlassCircleButton(
+                            iconRes = R.drawable.ic_sf_repeat,
+                            contentDescription = "Repeat cycle",
+                            size = 44.dp,
+                            iconSize = 18.dp,
+                            containerColor = if (repeats) BaryaTheme.colors.darkBackground else BaryaTheme.colors.glassTint,
+                            iconTint = if (repeats) BaryaTheme.colors.lightIcon else BaryaTheme.colors.primaryText,
+                            onClick = { showRepeatMenu = true }
+                        )
+                        if (showRepeatMenu) GlassPopoverMenu(onDismiss = { showRepeatMenu = false }, alignment = Alignment.Start) {
+                            RepeatCycle.entries.forEach { cycle ->
+                                GlassPopoverRow(title = cycle.label, selected = repeatCycle == cycle, onClick = {
+                                    repeatCycle = cycle
+                                    showRepeatMenu = false
+                                })
+                            }
+                        }
+                    }
+                }
             }
-
-            Spacer(modifier = Modifier.height(4.dp))
-
+        }
+        val details: @Composable ColumnScope.() -> Unit = {
             if (suggestedNotes.isNotEmpty()) {
                 Row(
                     modifier = Modifier
@@ -509,6 +517,7 @@ fun AddTransactionSheet(
                                     }
                                     if (filteredCategories.any { it.id == suggestion.categoryId }) {
                                         selectedCategoryId = suggestion.categoryId
+                                        categoryPicked = true
                                     }
                                 }
                         ) {
@@ -531,7 +540,7 @@ fun AddTransactionSheet(
                                     Text(
                                         text = DimeAnalytics.formatCurrency(suggestion.amount, currency),
                                         style = appFont(13, FontWeight.Medium),
-                                        color = catColor
+                                        color = catColor.readableOn(catColor.copy(alpha = 0.23f).compositeOver(BaryaTheme.colors.primaryBackground))
                                     )
                                 }
                             }
@@ -554,6 +563,7 @@ fun AddTransactionSheet(
                 ) {
                     Row(
                         modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable { showDatePicker = true }
                             .padding(horizontal = 4.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -575,10 +585,13 @@ fun AddTransactionSheet(
                     Text(
                             text = selectedCategory?.let { "${it.emoji} ${it.name}" } ?: "Category",
                             style = appFont(17, FontWeight.SemiBold),
-                            color = if (selectedCategory != null) catColor else BaryaTheme.colors.subtitleText.copy(alpha = 0.6f),
+                            color = if (selectedCategory != null) catColor.readableOn(BaryaTheme.colors.primaryBackground) else BaryaTheme.colors.subtitleText,
                             maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             modifier = Modifier
-                                .clickable { showCategoryPickerDialog = true }
+                                .widthIn(max = 160.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(enabled = !categoryLocked) { showCategoryPickerDialog = true }
                                 .padding(horizontal = 4.dp, vertical = 12.dp)
                     )
                     val account = accounts.firstOrNull { it.id == accountId }
@@ -589,30 +602,51 @@ fun AddTransactionSheet(
                             style = appFont(17, FontWeight.SemiBold),
                             color = BaryaTheme.colors.subtitleText.copy(alpha = 0.5f)
                         )
-                        Box {
+                        Box(Modifier.weight(1f, fill = false)) {
                             Text(
-                                text = account?.let { "${it.type.emoji} ${it.name}" } ?: "Choose account",
+                                text = account?.let { "${it.type.emoji} ${it.name}" } ?: com.dime.tracker.ui.dime.NO_ACCOUNT,
                                 style = appFont(17, FontWeight.SemiBold),
                                 color = BaryaTheme.colors.subtitleText,
                                 maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                 modifier = Modifier
-                                    // With one account there is nothing to switch to, unless the entry has none yet.
-                                    .clickable(enabled = accounts.size > 1 || account == null) { accountMenu = true }
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { accountMenu = true }
                                     .padding(horizontal = 4.dp, vertical = 12.dp)
                             )
                             if (accountMenu) {
                                 com.dime.tracker.ui.dime.GlassPopoverMenu(onDismiss = { accountMenu = false }, alignment = Alignment.End, above = true) {
                                     accounts.forEach { a ->
-                                        com.dime.tracker.ui.dime.GlassPopoverRow("${a.type.emoji} ${a.name}", selected = a.id == accountId, onClick = {
+                                        com.dime.tracker.ui.dime.GlassPopoverRow("${a.type.emoji} ${a.name}", selected = a.id == accountId, detail = DimeAnalytics.formatCurrency(a.balance, currency), onClick = {
                                             accountId = a.id
                                             accountMenu = false
                                         })
                                     }
+                                    // Logged in the totals, but no account's balance changes: money already counted elsewhere.
+                                    com.dime.tracker.ui.dime.GlassPopoverRow(com.dime.tracker.ui.dime.NO_ACCOUNT, selected = accountId == null, subtitle = "Balances unchanged", onClick = {
+                                        accountId = null
+                                        accountMenu = false
+                                    })
                                 }
                             }
                         }
                     }
                 }
+                // Spending more than an account has: said before saving, never stopped (credit cards hold debt).
+                val entryAccount = accounts.firstOrNull { it.id == accountId }
+                val overdrawn = entryAccount?.takeIf { type == TransactionType.EXPENSE && DimeAnalytics.canHoldMoney(it) }?.let { a ->
+                    val counted = editingTransaction?.takeIf {
+                        it.accountId == a.id && it.type == TransactionType.EXPENSE && it.dateEpochDay <= LocalDate.now().toEpochDay()
+                    }?.amount ?: 0.0
+                    evaluatedAmount > a.balance + counted + 0.005
+                } == true
+                if (overdrawn) Text(
+                    "This brings ${entryAccount?.name} below ${DimeAnalytics.formatCurrency(0.0, currency)}.",
+                    style = appFont(14, FontWeight.Medium),
+                    color = BaryaTheme.colors.alertRed,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 24.dp)
+                )
                 if (series != null) Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -630,9 +664,8 @@ fun AddTransactionSheet(
                 }
 
             }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
+        }
+        val numberPad: @Composable (keysHeight: androidx.compose.ui.unit.Dp?) -> Unit = { keysHeight ->
             DimeNumberPad(
                 centsShiftMode = isCentsShift,
                 showOperatorRow = settings.showCalculator && showOperatorRow,
@@ -645,7 +678,7 @@ fun AddTransactionSheet(
                     val finalAmount = evaluatedAmount
                     if (!done && finalAmount > 0.0 && selectedCategoryId != 0L) {
                         done = true
-                        onSave(
+                        val entry =
                             Transaction(
                                 id = editingTransaction?.id ?: 0L,
                                 amount = finalAmount,
@@ -660,23 +693,97 @@ fun AddTransactionSheet(
                                 lastGeneratedEpochDay = editingTransaction?.lastGeneratedEpochDay
                                     ?.takeIf { editingTransaction.dateEpochDay == dateEpochDay }
                                     ?.let { if (editingTransaction.repeatCycle == RepeatCycle.NONE) maxOf(it, LocalDate.now().toEpochDay()) else it },
-                                accountId = accountId?.takeIf { id -> accounts.any { it.id == id } }
+                                accountId = accountId?.takeIf { id -> accounts.any { it.id == id } },
+                                debtId = editingTransaction?.debtId,
+                                debtPart = editingTransaction?.debtPart,
+                                debtPair = editingTransaction?.debtPair
                             )
-                        )
-                        closeSheet()
+                        // A new expense on a managed account: asked whether it's a debt before it's saved. Income there is money
+                        // coming in, and Managed Funds spending (paying it out, its own costs) is the owner's, so neither is owed.
+                        val heldAccount = accounts.firstOrNull { it.id == entry.accountId && it.isHeld }
+                        if (heldAccount != null && editingTransaction == null && entry.type == TransactionType.EXPENSE &&
+                            selectedCategory?.systemKey != Category.SYSTEM_KEY_HELD
+                        ) {
+                            askDebt = entry to heldAccount
+                        } else {
+                            onSave(entry)
+                            closeSheet()
+                        }
                     }
                 },
                 submitEnabled = !done && evaluatedAmount > 0.0 && selectedCategoryId != 0L,
-                hapticsEnabled = settings.hapticsEnabled
+                hapticsEnabled = settings.hapticsEnabled,
+                keysHeight = keysHeight
             )
         }
+        val window = androidx.compose.ui.platform.LocalConfiguration.current
+        val onItsSide = window.screenWidthDp > window.screenHeightDp && window.screenHeightDp < 600
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            topBar()
+            Spacer(modifier = Modifier.height(8.dp))
+            if (onItsSide) {
+                // Too short to stack: the number pad goes beside the amount, as tall as there's room for.
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        amountAndNote(Modifier.weight(1f))
+                        Spacer(modifier = Modifier.height(4.dp))
+                        details()
+                    }
+                    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
+                        val operators = if (settings.showCalculator && showOperatorRow) 54.dp else 0.dp
+                        numberPad(maxHeight - operators)
+                    }
+                }
+            } else {
+                amountAndNote(Modifier.weight(1f))
+                Spacer(modifier = Modifier.height(4.dp))
+                details()
+                Spacer(modifier = Modifier.height(12.dp))
+                numberPad(null)
+            }
+        }
+    }
+
+    askDebt?.let { (entry, held) ->
+        DimeAlertDialog(
+            onDismissRequest = { askDebt = null; done = false },
+            title = { Text("Record as Debt?") },
+            text = {
+                Text(
+                    "${held.name} is a managed account. Record this expense of " +
+                        "${DimeAnalytics.formatCurrency(entry.amount, currency)} as an amount owed to ${held.name}? It will be added to Debts." +
+                        if (entry.repeatCycle != RepeatCycle.NONE) " Only this first transaction is recorded as a debt." else ""
+                )
+            },
+            confirmButton = {
+                DimeTextButton(onClick = {
+                    askDebt = null
+                    onSaveAsDebt(entry, held)
+                    closeSheet()
+                }) { Text("Record as Debt") }
+            },
+            dismissButton = {
+                DimeTextButton(onClick = {
+                    askDebt = null
+                    onSave(entry)
+                    closeSheet()
+                }) { Text("No") }
+            }
+        )
     }
 
     if (confirmStop && series != null) {
         DimeAlertDialog(
             onDismissRequest = { confirmStop = false },
             title = { Text("Stop Repeating?") },
-            text = { Text("It won't be logged again. What's already logged stays.") },
+            text = { Text("Future occurrences will not be recorded. Existing transactions are kept.") },
             confirmButton = {
                 DimeTextButton(
                     onClick = {
@@ -704,7 +811,11 @@ fun AddTransactionSheet(
             },
             text = {
                 Text(
-                    text = "You can undo this right after deleting.",
+                    text = when (editingTransaction.debtPart) {
+                        com.dime.tracker.model.DebtPart.ORIGIN -> "The debt recorded with this transaction and its payments will also be deleted. You can undo this right after deleting."
+                        null -> "You can undo this right after deleting."
+                        else -> "This payment will be removed from the debt, along with its matching transaction if there is one. You can undo this right after deleting."
+                    },
                     color = BaryaTheme.colors.subtitleText
                 )
             },
@@ -743,6 +854,25 @@ fun AddTransactionSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = BaryaTheme.colors.darkBackground,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                showCategoryPickerDialog = false
+                                showNewCategoryDialog = true
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            androidx.compose.material3.Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_sf_plus), null, tint = BaryaTheme.colors.lightIcon, modifier = Modifier.size(14.dp))
+                            Text("New Category", style = appFont(17, FontWeight.Medium), color = BaryaTheme.colors.lightIcon)
+                        }
+                    }
                     filteredCategories.forEach { cat ->
                         val active = cat.id == selectedCategoryId
                         val itemColor = Color(cat.colorHex)
@@ -754,6 +884,7 @@ fun AddTransactionSheet(
                                 .clip(RoundedCornerShape(14.dp))
                                 .clickable {
                                     selectedCategoryId = cat.id
+                                    categoryPicked = true
                                     showCategoryPickerDialog = false
                                 }
                         ) {
@@ -774,18 +905,8 @@ fun AddTransactionSheet(
                 }
             },
             confirmButton = {
-                DimeTextButton(
-                    onClick = {
-                        showCategoryPickerDialog = false
-                        showNewCategoryDialog = true
-                    }
-                ) {
-                    Text("+ New Category")
-                }
-            },
-            dismissButton = {
                 DimeTextButton(onClick = { showCategoryPickerDialog = false }) {
-                    Text("Close", color = BaryaTheme.colors.subtitleText)
+                    Text("Close")
                 }
             }
         )
@@ -831,6 +952,7 @@ fun AddTransactionSheet(
                 showNewCategoryDialog = false
                 onCreateCategory(newCat) { newId ->
                     selectedCategoryId = newId
+                    categoryPicked = true
                 }
             }
         )

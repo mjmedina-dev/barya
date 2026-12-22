@@ -7,9 +7,9 @@
     <string name="tab_settings">Settings tab</string>
     <string name="search_placeholder">Search</string>
     <string name="search_empty_title">Search by note, category, amount or date</string>
-    <string name="log_empty_title">No logs yet</string>
+    <string name="log_empty_title">No transactions yet</string>
     <string name="budgets_empty_title">No budgets yet</string>
-    <string name="debts_empty_title">No debts logged yet</string>
+    <string name="debts_empty_title">No debts recorded</string>
     <string name="settings_title">Settings</string>
     <string name="barya_footer">Barya · 100% Offline, Ad-Free &amp; Private</string>
     <string name="widget_quick_log_label">Barya Today</string>
@@ -29,19 +29,20 @@
     <string name="budget_overall">Overall</string>
 
     <!-- Notifications -->
-    <string name="channel_reminders_name">Budget check-ins</string>
+    <string name="channel_reminders_name">Budget Check-ins</string>
     <string name="channel_reminders_desc">Daily or random-time reminders to set and review your Barya budget.</string>
     <string name="channel_alerts_name">Budget alerts</string>
     <string name="channel_alerts_desc" formatted="false">Alerts when a budget reaches 50%, 80% or 100%.</string>
     <string name="channel_bills_name">Bills &amp; debts</string>
     <string name="channel_bills_desc">Reminders for upcoming bills and debt due dates.</string>
-    <string name="backup_reminder_title">Time for a backup</string>
-    <string name="backup_reminder_body">Your money records are only on this phone. Tap to save a copy from Settings.</string>
+    <string name="backup_reminder_title">Backup Reminder</string>
+    <string name="backup_reminder_body">Your financial records are stored only on this device. Tap to create a backup in Settings.</string>
     <string name="checkin_title">Barya Budget Check-In</string>
     <string name="checkin_no_budget_title">Set your Barya budget</string>
-    <string name="checkin_no_budget_body">Take a few seconds to set a weekly or monthly spending limit and stay on track.</string>
+    <string name="checkin_no_budget_body">Set a weekly or monthly spending limit to keep your finances on track.</string>
+    <string name="checkin_starts_body">%1$s budget starts on %2$s. Record today\'s expenses to stay on track.</string>
     <string name="checkin_over_body">%1$s budget is %2$s over limit (%3$s). Tap to review or adjust.</string>
-    <string name="checkin_left_body">%1$s left in %2$s (%3$s/day safe · %4$dd left). Log today\'s expenses!</string>
+    <string name="checkin_left_body">%1$s left in %2$s (%3$s/day safe · %4$dd left). Record today\'s expenses to stay on track.</string>
     <string name="action_set_budget">Set Budget</string>
     <string name="action_edit_budget">Edit Budget</string>
     <string name="action_log_expense">Log Expense</string>

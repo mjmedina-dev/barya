@@ -1,5 +1,6 @@
 package com.dime.tracker.ui.components
 
+import androidx.compose.ui.draw.drawWithCache
 import android.view.HapticFeedbackConstants
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.Spring
@@ -32,6 +33,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -123,9 +127,36 @@ fun DimeDualAmountText(
         text = annotated,
         style = style,
         maxLines = maxLines,
-        overflow = TextOverflow.Ellipsis,
+        // A long amount shrinks until all of it fits; it's never cut short.
+        overflow = TextOverflow.Clip,
+        autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = style.fontSize, stepSize = 0.5.sp),
         modifier = modifier
     )
+}
+
+/**
+ * A key that, held down, repeats like a keyboard's Delete: once on the press, again after a short pause, then
+ * faster and faster until let go. Returns the click to give the key, so a tap still acts once.
+ */
+@Composable
+fun rememberHoldToRepeat(interaction: MutableInteractionSource, enabled: Boolean, action: () -> Unit): () -> Unit {
+    val pressed by interaction.collectIsPressedAsState()
+    val latest by rememberUpdatedState(action)
+    var repeated by remember { mutableStateOf(false) }
+    LaunchedEffect(pressed, enabled) {
+        if (!pressed || !enabled) return@LaunchedEffect
+        repeated = false
+        kotlinx.coroutines.delay(400)
+        repeated = true
+        var gap = 100L
+        while (true) {
+            latest()
+            kotlinx.coroutines.delay(gap)
+            gap = (gap - 10).coerceAtLeast(40)
+        }
+    }
+    // Letting go after it repeated is not one more tap.
+    return { if (!repeated) latest(); repeated = false }
 }
 
 @Composable
@@ -137,10 +168,13 @@ fun DimeGlassCircleButton(
     containerColor: Color = BaryaTheme.colors.glassTint,
     iconTint: Color = BaryaTheme.colors.primaryText,
     size: Dp = 44.dp,
-    iconSize: Dp = 20.dp
+    iconSize: Dp = 20.dp,
+    /** Held down, it repeats, like a keyboard's Delete. */
+    repeatOnHold: Boolean = false
 ) {
     // Dime's `GlassIconButton`: a 44 dp glass circle (blurred backdrop, 10 % tint, hairline edge).
     val interactionSource = remember { MutableInteractionSource() }
+    val click = if (repeatOnHold) rememberHoldToRepeat(interactionSource, true, onClick) else onClick
     Surface(
         shape = CircleShape,
         color = Color.Transparent,
@@ -153,7 +187,7 @@ fun DimeGlassCircleButton(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
                 role = Role.Button,
-                onClick = onClick
+                onClick = click
             )
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -276,46 +310,41 @@ fun DimeBudgetMeter(
     val tickColor = BaryaTheme.colors.primaryText
     val shadowColor = if (tickColor.luminance() > 0.5f) Color.Black else Color.White
 
-    Canvas(
+    Spacer(
         modifier = modifier
             .fillMaxWidth()
             .height(height)
-    ) {
-        val r = CornerRadius(size.height / 2f, size.height / 2f)
-        drawRoundRect(
-            color = trackColor,
-            size = size,
-            cornerRadius = r
-        )
-
-        val clamped = progressRatio.coerceIn(0f, 1f)
-        if (clamped > 0.005f) {
-            val fillWidth = (size.width * clamped).coerceAtLeast(size.height)
-            drawRoundRect(
-                color = fillColor,
-                size = Size(fillWidth.coerceAtMost(size.width), size.height),
-                cornerRadius = r
-            )
-        }
-
-        if (elapsedRatio != null) {
-            val w = maxOf(10.dp.toPx(), size.height)
-            val notch = w * 0.46f
-            val cx = (size.width * elapsedRatio).coerceIn(size.height / 2, size.width - size.height / 2)
-            val p = Path().apply {
-                moveTo(cx - w / 2, -3.dp.toPx())
-                lineTo(cx + w / 2, -3.dp.toPx())
-                lineTo(cx, -3.dp.toPx() + notch)
-                close()
+            .drawWithCache {
+                val r = CornerRadius(size.height / 2f, size.height / 2f)
+                val clamped = progressRatio.coerceIn(0f, 1f)
+                val filled = Size((size.width * clamped).coerceAtLeast(size.height).coerceAtMost(size.width), size.height)
+                val arrow = elapsedRatio?.let {
+                    val w = maxOf(10.dp.toPx(), size.height)
+                    val top = -3.dp.toPx()
+                    val cx = (size.width * it).coerceIn(size.height / 2, maxOf(size.height / 2, size.width - size.height / 2))
+                    Path().apply {
+                        moveTo(cx - w / 2, top)
+                        lineTo(cx + w / 2, top)
+                        lineTo(cx, top + w * 0.46f)
+                        close()
+                    }
+                }
+                // A soft shadow, so the arrow still shows over a bar of its own colour.
+                val shadows = listOf(7.dp to 0.18f, 5.dp to 0.28f, 3.dp to 0.45f).map { (width, alpha) ->
+                    shadowColor.copy(alpha = alpha) to Stroke(width = width.toPx(), join = StrokeJoin.Round)
+                }
+                val edge = Stroke(width = 1.3.dp.toPx(), join = StrokeJoin.Round)
+                onDrawBehind {
+                    drawRoundRect(color = trackColor, size = size, cornerRadius = r)
+                    if (clamped > 0.005f) drawRoundRect(color = fillColor, size = filled, cornerRadius = r)
+                    if (arrow != null) {
+                        shadows.forEach { (color, stroke) -> drawPath(arrow, color, style = stroke) }
+                        drawPath(arrow, tickColor)
+                        drawPath(arrow, tickColor, style = edge)
+                    }
+                }
             }
-            // A soft shadow, so the arrow still shows over a bar of its own colour.
-            listOf(7.dp to 0.18f, 5.dp to 0.28f, 3.dp to 0.45f).forEach { (width, alpha) ->
-                drawPath(p, shadowColor.copy(alpha = alpha), style = Stroke(width = width.toPx(), join = StrokeJoin.Round))
-            }
-            drawPath(p, tickColor)
-            drawPath(p, tickColor, style = Stroke(width = 1.3.dp.toPx(), join = StrokeJoin.Round))
-        }
-    }
+    )
 }
 
 /**
@@ -336,6 +365,11 @@ fun DimeNumberPad(
     hapticsEnabled: Boolean,
     submitColor: Color? = null,
     allowDecimal: Boolean = true,
+    /** The height of its four rows of digits; by default a share of the screen. */
+    keysHeight: Dp? = null,
+    /** The bottom-right key's icon; null leaves its place empty. */
+    @DrawableRes submitIcon: Int? = R.drawable.ic_sf_checkmark,
+    submitDescription: String = "Submit transaction",
     modifier: Modifier = Modifier
 ) {
     val view = LocalView.current
@@ -345,7 +379,7 @@ fun DimeNumberPad(
         }
     }
 
-    val padHeight = (LocalConfiguration.current.screenHeightDp.dp / 2.5f) - 15.dp
+    val padHeight = keysHeight ?: ((LocalConfiguration.current.screenHeightDp.dp / 2.5f) - 15.dp).coerceAtMost(400.dp)
     val keyHeight = padHeight * 0.22f
     val keySpacing = padHeight * 0.04f
     val keyShape = RoundedCornerShape(keyHeight * 0.4f)
@@ -437,6 +471,8 @@ fun DimeNumberPad(
         ) {
             val useBackspaceSlot = (centsShiftMode || !allowDecimal) && !showOperatorRow
             val leftInteraction = remember { MutableInteractionSource() }
+            // As Delete it repeats while held; as "." it types once.
+            val deleteKey = rememberHoldToRepeat(leftInteraction, useBackspaceSlot) { tapHaptic(); onBackspaceClick() }
             Surface(
                 shape = keyShape,
                 color = Color.Transparent,
@@ -450,8 +486,7 @@ fun DimeNumberPad(
                         interactionSource = leftInteraction,
                         indication = LocalIndication.current
                     ) {
-                        tapHaptic()
-                        if (useBackspaceSlot) onBackspaceClick() else onKeyClick(".")
+                        if (useBackspaceSlot) deleteKey() else { tapHaptic(); onKeyClick(".") }
                     }
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -500,7 +535,7 @@ fun DimeNumberPad(
             }
 
             val submitInteraction = remember { MutableInteractionSource() }
-            Surface(
+            if (submitIcon == null) Spacer(Modifier.weight(1f).height(keyHeight)) else Surface(
                 shape = keyShape,
                 color = (submitColor ?: BaryaTheme.colors.darkBackground).let { if (submitEnabled) it else it.copy(alpha = 0.35f) },
                 modifier = Modifier
@@ -519,8 +554,8 @@ fun DimeNumberPad(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_sf_checkmark),
-                        contentDescription = "Submit transaction",
+                        painter = painterResource(submitIcon),
+                        contentDescription = submitDescription,
                         tint = if (submitColor != null) Color.White else BaryaTheme.colors.lightIcon,
                         modifier = Modifier.size(30.dp)
                     )
