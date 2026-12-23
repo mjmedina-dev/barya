@@ -6,14 +6,14 @@
 
 A fast, minimalist, 100% offline **Budget, Expense & Debt Tracker** for Android — built for people who just want to track their money without ads, subscriptions, or sign-ups.
 
-<a href="https://github.com/mjmedina-dev/barya/releases/latest"><img src="https://raw.githubusercontent.com/mjmedina-dev/barya/assets/barya-download.png" alt="Download the APK: free, Android 8.0 or later, about 2.5 MB" width="340" /></a>
+<a href="https://github.com/mjmedina-dev/barya/releases/latest"><img src="https://raw.githubusercontent.com/mjmedina-dev/barya/assets/barya-download.png" alt="Download the APK: free, Android 8.0 or later, about 2.5 MB" width="250" /></a>
 
 [![Platform](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](#download)
 [![Privacy](https://img.shields.io/badge/100%25%20Offline-Zero%20Ads-111111?style=for-the-badge)](#what-you-can-do-with-barya)
 
 <br />
 
-<img src="https://raw.githubusercontent.com/mjmedina-dev/barya/assets/barya-preview.png" alt="Barya's screens: the log, weekly insights, budgets, debts, savings goals and the Coastal theme" width="80%" />
+<img src="https://raw.githubusercontent.com/mjmedina-dev/barya/assets/barya-preview.png" alt="Barya's screens: the log, weekly insights, budgets, debts, savings goals and the Coastal theme" width="100%" />
 
 **[▶ Watch the 30-second demo video](https://github.com/mjmedina-dev/barya/releases/download/v25.21.11.9/barya-teaser-30s.mp4)** (recorded on an earlier version)
 
