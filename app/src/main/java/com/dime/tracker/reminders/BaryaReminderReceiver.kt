@@ -23,6 +23,7 @@ class BaryaReminderReceiver : BroadcastReceiver() {
                         // Recurring bills due today must count before we summarize the budget.
                         DimeDatabase.get(appContext).materializeDueRecurring(LocalDate.now())
                         BaryaAlerts.postBudgetCheckIn(appContext)
+                        SettingsStore.saveReminderFired(appContext, LocalDate.now().toEpochDay())
                         BaryaReminderScheduler.syncSchedule(
                             appContext, SettingsStore.load(appContext), forceTomorrow = true
                         )

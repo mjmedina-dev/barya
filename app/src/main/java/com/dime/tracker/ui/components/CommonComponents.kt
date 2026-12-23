@@ -75,6 +75,9 @@ import com.dime.tracker.ui.dime.glassTint
 import com.dime.tracker.ui.theme.BaryaTheme
 import com.dime.tracker.ui.theme.LocalReducedMotion
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.foundation.shape.RoundedCornerShape
 
 /**
@@ -571,74 +574,106 @@ fun DimeEmptyState(
     title: String,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
-    secondaryActionLabel: String? = null,
-    onSecondaryAction: (() -> Unit)? = null
+    modifier: Modifier = Modifier
 ) {
-    // Dime's `EmptyStateView`: a 46 dp symbol over a 20 sp medium message, both in the subtitle colour.
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 64.dp, horizontal = 20.dp)
-            .widthIn(max = 280.dp),
+        modifier = modifier.fillMaxWidth().padding(vertical = 64.dp, horizontal = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(
-            painter = painterResource(iconRes),
-            contentDescription = null,
-            tint = BaryaTheme.colors.subtitleText,
-            modifier = Modifier.size(46.dp)
-        )
-        Spacer(modifier = Modifier.height(12.dp))
-        Text(
-            text = title,
-            style = appFont(20, FontWeight.Medium),
-            color = BaryaTheme.colors.subtitleText,
-            textAlign = TextAlign.Center
-        )
-        if (actionLabel != null && onAction != null) {
-            Spacer(modifier = Modifier.height(20.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Surface(
-                    shape = CircleShape,
-                    color = BaryaTheme.colors.darkBackground,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button, onClick = onAction)
-                ) {
-                    Text(
-                        text = actionLabel,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = BaryaTheme.colors.lightIcon,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-                    )
-                }
-                if (secondaryActionLabel != null && onSecondaryAction != null) {
-                    Surface(
-                        shape = CircleShape,
-                        color = BaryaTheme.colors.secondaryBackground,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button, onClick = onSecondaryAction)
-                    ) {
-                        Text(
-                            text = secondaryActionLabel,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = BaryaTheme.colors.primaryText,
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-                        )
-                    }
-                }
+        EmptyMessage(iconRes, title)
+        if (actionLabel != null && onAction != null) Box(Modifier.padding(top = 20.dp)) { EmptyActions(actionLabel, onAction) }
+    }
+}
+
+/** Dime's `EmptyStateView`: a 46 dp symbol over a 20 sp medium message, both in the subtitle colour. */
+@Composable
+private fun EmptyMessage(@DrawableRes iconRes: Int, title: String) = Column(
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+    modifier = Modifier.widthIn(max = 280.dp)
+) {
+    Icon(painterResource(iconRes), contentDescription = null, tint = BaryaTheme.colors.subtitleText, modifier = Modifier.size(46.dp))
+    Text(title, style = appFont(20, FontWeight.Medium), color = BaryaTheme.colors.subtitleText, textAlign = TextAlign.Center)
+}
+
+@Composable
+private fun EmptyActions(actionLabel: String, onAction: () -> Unit, secondaryActionLabel: String? = null, onSecondaryAction: (() -> Unit)? = null) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Surface(
+            shape = CircleShape,
+            color = BaryaTheme.colors.darkBackground,
+            modifier = Modifier
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onAction)
+        ) {
+            Text(
+                text = actionLabel,
+                style = MaterialTheme.typography.labelLarge,
+                color = BaryaTheme.colors.lightIcon,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+            )
+        }
+        if (secondaryActionLabel != null && onSecondaryAction != null) {
+            Surface(
+                shape = CircleShape,
+                color = BaryaTheme.colors.secondaryBackground,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onSecondaryAction)
+            ) {
+                Text(
+                    text = secondaryActionLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = BaryaTheme.colors.primaryText,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                )
             }
         }
     }
 }
 
-/** Plan's empty pages (Debts, Goals) all hold their message at the same height, so nothing jumps when switching. */
+/**
+ * A page with nothing in it yet: the icon and message in the exact middle of the screen, the same on every page, so
+ * switching between them moves nothing. Buttons hang below without shifting it, and [above] (Budgets' accounts) sits
+ * over it at the top; only if that reaches the middle does the message move down. A screen too short for it all scrolls.
+ */
 @Composable
-fun PlanEmptyBox(content: @Composable () -> Unit) {
-    // Same top line on every page (not centred on its own height), placed so the block sits mid-screen.
-    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().padding(top = maxHeight * 0.26f), contentAlignment = Alignment.TopCenter) { content() }
+fun EmptyPage(
+    @DrawableRes iconRes: Int,
+    title: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
+    above: (@Composable () -> Unit)? = null
+) = androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+    val page = constraints.maxHeight
+    val scroll = rememberScrollState()
+    val clearance = com.dime.tracker.ui.dime.tabBarClearance()
+    val window = androidx.compose.ui.platform.LocalWindowInfo.current
+    androidx.compose.ui.layout.Layout(
+        contents = listOf(
+            { EmptyMessage(iconRes, title) },
+            { if (actionLabel != null && onAction != null) EmptyActions(actionLabel, onAction, secondaryActionLabel, onSecondaryAction) },
+            { above?.invoke() }
+        ),
+        modifier = Modifier.fillMaxWidth().verticalScroll(scroll)
+    ) { (messages, actions, tops), constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val message = messages.first().measure(loose)
+        val action = actions.firstOrNull()?.measure(loose)
+        val top = tops.firstOrNull()?.measure(loose)
+        val gap = 20.dp.roundToPx()
+        val middle = (window.containerSize.height - message.height) / 2
+        val lowest = if (top == null) 0 else top.height + gap
+        val needed = maxOf(middle, lowest) + message.height + (if (action != null) gap + action.height else 0) + clearance.roundToPx()
+        layout(constraints.maxWidth, maxOf(page, needed)) {
+            // A page may start below the status bar or its buttons: where it starts is taken off, however far it's scrolled.
+            val start = (coordinates?.positionInRoot()?.y ?: 0f).toInt() + scroll.value
+            val from = maxOf(middle - start, lowest)
+            top?.place(0, 0)
+            message.place((constraints.maxWidth - message.width) / 2, from)
+            action?.place((constraints.maxWidth - action.width) / 2, from + message.height + gap)
+        }
     }
 }

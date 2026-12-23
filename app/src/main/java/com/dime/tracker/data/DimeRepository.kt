@@ -150,14 +150,23 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
         val charged = db.materializeDueRecurring(today)
         loadedDay = today
         linkOlderDebts()
-        _categories.value = db.getAllCategories()
-        _transactions.value = db.getAllTransactions()
-        _budgets.value = db.getAllBudgets()
-        _debts.value = db.getAllDebts()
-        _accounts.value = db.getAllAccounts()
-        _goals.value = db.getAllGoals()
-        _goalMoves.value = db.getAllGoalMoves()
-        _transfers.value = db.getAllTransfers()
+        // All read first, then shown together: the screens are worked out once, not again after every table.
+        val categories = db.getAllCategories()
+        val transactions = db.getAllTransactions()
+        val budgets = db.getAllBudgets()
+        val debts = db.getAllDebts()
+        val accounts = db.getAllAccounts()
+        val goals = db.getAllGoals()
+        val goalMoves = db.getAllGoalMoves()
+        val transfers = db.getAllTransfers()
+        _categories.value = categories
+        _transactions.value = transactions
+        _budgets.value = budgets
+        _debts.value = debts
+        _accounts.value = accounts
+        _goals.value = goals
+        _goalMoves.value = goalMoves
+        _transfers.value = transfers
         refreshWidgets()
         // A bill logged by itself can use up a budget too.
         if (charged > 0) checkBudgets()
@@ -234,10 +243,11 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
         ioScope.launch {
             val newId = db.insertCategory(category)
             _categories.value = db.getAllCategories()
-            refreshWidgets()
+            // Before the widgets, which take a while to draw: the new category is picked at once.
             if (onCreated != null) {
                 withContext(Dispatchers.Main.immediate) { onCreated(newId) }
             }
+            refreshWidgets()
         }
     }
 
@@ -311,9 +321,12 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
             }
             db.applyLedger(change.copy(transactions = entries))
             if (entries.any { it.repeatCycle != RepeatCycle.NONE }) db.materializeDueRecurring(LocalDate.now())
-            _debts.value = db.getAllDebts()
-            _transfers.value = db.getAllTransfers()
-            _transactions.value = db.getAllTransactions()
+            val debts = db.getAllDebts()
+            val transfers = db.getAllTransfers()
+            val transactions = db.getAllTransactions()
+            _debts.value = debts
+            _transfers.value = transfers
+            _transactions.value = transactions
             checkBudgets()
             refreshWidgets()
         }
@@ -356,6 +369,16 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
         val updated = _settings.updateAndGetPrev { old -> prev = old; transform(old) }
         val before = prev ?: return
         ioScope.launch {
+            // A random reminder picks its next time while the app is open: saving something else mustn't put the old one back.
+            if (updated.reminderRandomTime && before.reminderRandomTime &&
+                before.reminderHour == updated.reminderHour && before.reminderMinute == updated.reminderMinute
+            ) {
+                val stored = SettingsStore.load(appContext)
+                _settings.update {
+                    if (it.reminderHour == updated.reminderHour && it.reminderMinute == updated.reminderMinute) it.copy(reminderHour = stored.reminderHour, reminderMinute = stored.reminderMinute)
+                    else it
+                }
+            }
             SettingsStore.save(prefs, _settings.value)
             if (before.reminderEnabled != updated.reminderEnabled ||
                 before.reminderRandomTime != updated.reminderRandomTime ||

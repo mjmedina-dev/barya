@@ -98,6 +98,7 @@ import com.dime.tracker.ui.screens.BudgetsScreen
 import com.dime.tracker.ui.screens.InsightsScreen
 import com.dime.tracker.ui.screens.LogScreen
 import com.dime.tracker.ui.screens.SettingsScreen
+import com.dime.tracker.model.ThemeMode
 import com.dime.tracker.ui.theme.BaryaTheme
 import com.dime.tracker.ui.theme.DimeTheme
 import kotlinx.coroutines.Dispatchers
@@ -147,6 +148,8 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // The window behind the pages, in the theme's colour from the first frame.
+        setTheme(windowTheme(SettingsStore.load(applicationContext).themeMode))
         super.onCreate(savedInstanceState)
         // Only on a fresh launch: rotating the screen mustn't reset the sample under the user's tests.
         if (savedInstanceState == null && intent?.getBooleanExtra("seed", false) == true) viewModel.loadSampleData(intent.getIntExtra("seedDays", 120))
@@ -253,6 +256,19 @@ class MainActivity : FragmentActivity() {
         return action
     }
 
+    private fun windowTheme(mode: ThemeMode) = when (mode) {
+        ThemeMode.LIGHT -> R.style.Theme_Barya
+        ThemeMode.DARK -> R.style.Theme_Barya_Dark
+        ThemeMode.PINK -> R.style.Theme_Barya_Pink
+        ThemeMode.COASTAL -> R.style.Theme_Barya_Coastal
+        ThemeMode.SYSTEM -> R.style.Theme_Barya_System
+    }
+
+    /** Android draws the splash before the app runs, so it's told the colour for next time. Versions before 12 always show Light's. */
+    fun themeSplash(mode: ThemeMode) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) splashScreen.setSplashScreenTheme(windowTheme(mode))
+    }
+
     /** With a PIN set, the app's picture in the recent apps list is blank. */
     fun hideInRecents(hide: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setRecentsScreenshotEnabled(!hide)
@@ -345,8 +361,8 @@ private fun BaryaAppRoute(
     var deciding by remember { mutableStateOf(!com.dime.tracker.ui.screens.WelcomeGate.isDone(welcomeContext)) }
     LaunchedEffect(Unit) {
         if (kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.dime.tracker.ui.screens.WelcomeGate.isFirstLaunch(welcomeContext) }) welcome = true
-        // Debug builds: `--ez welcome true` shows the first launch again, for testing.
-        if ((welcomeContext.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0 && (welcomeContext as? android.app.Activity)?.intent?.getBooleanExtra("welcome", false) == true) welcome = true
+        // Test builds: `--ez welcome true` shows the first launch again, for testing.
+        if (BuildConfig.SAMPLE_DATA && (welcomeContext as? android.app.Activity)?.intent?.getBooleanExtra("welcome", false) == true) welcome = true
         deciding = false
     }
 
@@ -354,6 +370,8 @@ private fun BaryaAppRoute(
         (welcomeContext as? MainActivity)?.hideInRecents(uiState.settings.hasPasscode)
         if (!uiState.settings.hasPasscode) onUnlocked()
     }
+
+    LaunchedEffect(uiState.settings.themeMode) { (welcomeContext as? MainActivity)?.themeSplash(uiState.settings.themeMode) }
 
     DimeTheme(
         themeMode = uiState.settings.themeMode,
@@ -374,9 +392,7 @@ private fun BaryaAppRoute(
         )
         // The first launch starts with the welcome.
         if (welcome) com.dime.tracker.ui.screens.WelcomeScreen(
-            themeMode = uiState.settings.themeMode,
-            currencySymbol = uiState.settings.currency.symbol,
-            currency = uiState.settings.currency,
+            settings = uiState.settings,
             biometricAvailable = biometricAvailable,
             onConfirmBiometric = onConfirmBiometric,
             onUpdateSettings = viewModel::updateSettings,
@@ -492,6 +508,8 @@ private fun BaryaAppScreen(
         val deleted = uiState.transactionsById[id]
         val undo = viewModel.deleteTransaction(id)
         if (deleted != null) scope.launch {
+            // Only the latest delete can be undone: an older Undo would put back what a debt was before the newer one.
+            snackbarHostState.currentSnackbarData?.dismiss()
             val result = snackbarHostState.showSnackbar(message = deletedMsg, actionLabel = undoLabel, duration = SnackbarDuration.Long)
             if (result == SnackbarResult.ActionPerformed) undo?.let(viewModel::undo)
         }
@@ -607,7 +625,7 @@ private fun BaryaAppScreen(
                     }
                 },
                 onUndoTransfer = { viewModel.deleteTransfer(it.id) },
-                lastUsedAccountId = run {
+                lastUsedAccountId = remember(accounts, uiState.transactions) {
                     // Managed accounts are only ever picked on purpose.
                     val own = accounts.filter { !it.isHeld }.mapTo(HashSet()) { it.id }
                     uiState.transactions.firstOrNull { it.accountId in own }?.accountId

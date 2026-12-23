@@ -185,6 +185,9 @@ fun LogScreen(
         DimeAnalytics.buildUpcomingPreviewList(transactions, today)
     }
 
+    // Amounts as searched for, each written out once instead of on every keystroke.
+    val amountTexts = remember(transactions) { HashMap<Long, String>() }
+
     val visibleTransactions = remember(
         transactions,
         upcomingPreviews,
@@ -224,7 +227,7 @@ fun LogScreen(
                 val catName = categoriesById[tx.categoryId]?.name.orEmpty()
                 tx.note.contains(searchQuery, ignoreCase = true) ||
                     catName.contains(searchQuery, ignoreCase = true) ||
-                    (queryMayBeAmount && "%.2f".format(Locale.US, tx.amount).contains(searchQuery)) ||
+                    (queryMayBeAmount && amountTexts.getOrPut(tx.id) { "%.2f".format(Locale.US, tx.amount) }.contains(searchQuery)) ||
                     (queryMayBeDate && tx.localDate.toString().contains(searchQuery))
             } else {
                 when (filterMode) {
@@ -311,7 +314,7 @@ fun LogScreen(
     deleting?.let { tx ->
         com.dime.tracker.ui.dime.DeleteDialog(
             title = if (tx.type == TransactionType.INCOME) "Delete Income?" else "Delete Expense?",
-            message = if (tx.debtPart != null) "It belongs to a debt, which changes with it. You can undo this right after deleting." else "You can undo this right after deleting.",
+            message = if (tx.debtId != null) "It belongs to a debt, which changes with it. You can undo this right after deleting." else "You can undo this right after deleting.",
             onDismiss = { deleting = null },
             onDelete = { deleting = null; onDeleteTransaction(tx.id) }
         )
@@ -531,17 +534,7 @@ fun LogScreen(
         }
 
         if (transactions.isEmpty() && transfers.isEmpty() && !searchMode) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(bottom = navBottom + 72.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                DimeEmptyState(
-                    iconRes = R.drawable.ic_sf_tray,
-                    title = stringResource(R.string.log_empty_title)
-                )
-            }
+            com.dime.tracker.ui.components.EmptyPage(R.drawable.ic_sf_tray, stringResource(R.string.log_empty_title))
             return
         }
 
@@ -743,7 +736,9 @@ fun LogScreen(
                             settings = settings,
                             isFuture = section.isFuture,
                             onClick = { onEditTransaction(editableTarget) },
-                            onSwipeDelete = { sure -> if (sure && editableTarget.debtPart == null) onDeleteTransaction(editableTarget.id) else deleting = editableTarget }
+                            // A repeating entry's next date isn't an entry yet: swiping it would delete the one it repeats from.
+                            onSwipeDelete = if (tx.dateEpochDay != editableTarget.dateEpochDay) null
+                            else { sure -> if (sure && editableTarget.debtId == null) onDeleteTransaction(editableTarget.id) else deleting = editableTarget }
                         )
                         }
                     }

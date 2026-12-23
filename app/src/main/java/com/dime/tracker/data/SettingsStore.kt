@@ -46,6 +46,7 @@ object SettingsStore {
         const val REMINDER_RANDOM = "reminder_random"
         const val REMINDER_HOUR = "reminder_hour"
         const val REMINDER_MINUTE = "reminder_minute"
+        const val REMINDER_FIRED_ON = "reminder_fired_on"
     }
 
     // Non-settings state kept in the same file
@@ -59,7 +60,18 @@ object SettingsStore {
     const val KEY_ALERTED_PREFIX = "budget_alert_"
 
     fun prefs(context: Context): SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).also { keepTheme(context, it) }
+
+    /**
+     * New installs start on Light. Before, the theme was System until one was chosen, so an app that has been used
+     * and then updated, with none saved, stays on System.
+     */
+    private fun keepTheme(context: Context, prefs: SharedPreferences) {
+        if (prefs.contains(K.THEME)) return
+        val used = prefs.all.isNotEmpty() || com.dime.tracker.ui.screens.WelcomeGate.isDone(context)
+        val updated = used && runCatching { context.packageManager.getPackageInfo(context.packageName, 0).let { it.lastUpdateTime > it.firstInstallTime } }.getOrDefault(false)
+        prefs.edit().putString(K.THEME, (if (updated) ThemeMode.SYSTEM else ThemeMode.LIGHT).name).apply()
+    }
 
     fun load(context: Context): AppSettings = load(prefs(context))
 
@@ -85,7 +97,7 @@ object SettingsStore {
 
         return AppSettings(
             currencyCode = prefs.getString(K.CURRENCY, "PHP") ?: "PHP",
-            themeMode = enumPref(K.THEME, ThemeMode.SYSTEM, ThemeMode::valueOf),
+            themeMode = enumPref(K.THEME, ThemeMode.LIGHT, ThemeMode::valueOf),
             appFont = enumPref(K.FONT, AppFontChoice.ROUNDED, AppFontChoice::valueOf),
             numberEntryMode = enumPref(K.ENTRY_MODE, NumberEntryMode.DECIMAL, NumberEntryMode::valueOf),
             startWeekOnMonday = prefs.getBoolean(K.WEEK_MONDAY, false),
@@ -152,4 +164,9 @@ object SettingsStore {
     fun saveReminderTime(context: Context, hour: Int, minute: Int) {
         prefs(context).edit().putInt(K.REMINDER_HOUR, hour).putInt(K.REMINDER_MINUTE, minute).apply()
     }
+
+    /** The day the daily reminder last fired, so a random time later that day doesn't fire it again. */
+    fun reminderFiredOn(context: Context): Long = prefs(context).getLong(K.REMINDER_FIRED_ON, Long.MIN_VALUE)
+
+    fun saveReminderFired(context: Context, epochDay: Long) = prefs(context).edit().putLong(K.REMINDER_FIRED_ON, epochDay).apply()
 }

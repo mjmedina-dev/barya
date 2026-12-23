@@ -337,4 +337,27 @@ class DebtLedgerTest {
         check(500.0, 1000.0)
         assertTrue(ledger.transactions.isEmpty())
     }
+
+    @Test
+    fun anExpenseKeptAfterItsDebtIsDeletedStillCountsAsSpending() {
+        val categories = ledger.categories.associateBy { it.id }
+        DimeAnalytics.hiddenAccountIds = setOf(dorm)
+        val d = lunch()
+        apply(DebtLedger.deleteDebt(ledger, d, undoEntries = true))
+        val kept = ledger.transactions.single()
+        assertNull(kept.debtId)
+        assertTrue(DimeAnalytics.isOwnEntry(kept, categories))
+    }
+
+    @Test
+    fun aBudgetOnOneAccountCountsOnlyWhatWasLentFromIt() {
+        val debts = listOf(1L, 2L).map { Debt(id = it, personName = "Ana", note = "", totalAmount = 500.0 * it, direction = DebtDirection.OWED_TO_ME, createdEpochDay = day) }
+        val loans = debts.zip(listOf(wallet, 9L)).map { (d, account) ->
+            Transaction(id = d.id, amount = d.totalAmount, note = "", categoryId = 2, type = TransactionType.EXPENSE, dateEpochDay = day, accountId = account, debtId = d.id, debtPart = DebtPart.ORIGIN)
+        }
+        val categories = ledger.categories.associateBy { it.id }
+        fun spent(budget: Budget) = DimeAnalytics.calculateBudgetStatus(budget, loans, categories, today, allDebts = debts).spent
+        assertEquals(500.0, spent(Budget(categoryId = null, limitAmount = 5000.0, sourceAccountId = wallet)), 0.001)
+        assertEquals(1500.0, spent(Budget(categoryId = null, limitAmount = 5000.0)), 0.001)
+    }
 }

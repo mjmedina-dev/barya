@@ -503,6 +503,21 @@ private fun BudgetsContent(
 ) {
     val currency = settings.currency
 
+    if (overallBudgetStatus == null && categoryBudgetStatuses.isEmpty()) {
+        com.dime.tracker.ui.components.EmptyPage(
+            iconRes = R.drawable.ic_dime_budget,
+            title = stringResource(R.string.budgets_empty_title),
+            actionLabel = "Create Budget",
+            onAction = onOpenNewBudget,
+            above = {
+                Box(Modifier.padding(start = 16.dp, end = 16.dp, top = com.dime.tracker.ui.dime.LocalHeaderInset.current)) {
+                    AccountsCard(accounts, settings, onOpen = onOpenAccounts, onNewAccount = onNewAccount, onMoveMoney = onMoveMoney)
+                }
+            }
+        )
+        return
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
@@ -517,19 +532,6 @@ private fun BudgetsContent(
             // Twice the space between budgets, so the accounts read as their own group.
             Box(Modifier.padding(bottom = 12.dp)) {
                 AccountsCard(accounts, settings, onOpen = onOpenAccounts, onNewAccount = onNewAccount, onMoveMoney = onMoveMoney)
-            }
-        }
-
-        if (overallBudgetStatus == null && categoryBudgetStatuses.isEmpty()) {
-            item(key = "empty", contentType = "empty") {
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    DimeEmptyState(
-                        iconRes = R.drawable.ic_dime_budget,
-                        title = stringResource(R.string.budgets_empty_title),
-                        actionLabel = "Create Budget",
-                        onAction = onOpenNewBudget
-                    )
-                }
             }
         }
 
@@ -677,16 +679,14 @@ private fun DebtsContent(
     val currency = settings.currency
 
     if (allDebts.isEmpty()) {
-        com.dime.tracker.ui.components.PlanEmptyBox {
-            DimeEmptyState(
-                iconRes = R.drawable.ic_sf_debt,
-                title = stringResource(R.string.debts_empty_title),
-                actionLabel = "They Owe Me",
-                onAction = { onOpenNewDebt(DebtDirection.OWED_TO_ME) },
-                secondaryActionLabel = "I Owe",
-                onSecondaryAction = { onOpenNewDebt(DebtDirection.I_OWE) }
-            )
-        }
+        com.dime.tracker.ui.components.EmptyPage(
+            iconRes = R.drawable.ic_sf_debt,
+            title = stringResource(R.string.debts_empty_title),
+            actionLabel = "They Owe Me",
+            onAction = { onOpenNewDebt(DebtDirection.OWED_TO_ME) },
+            secondaryActionLabel = "I Owe",
+            onSecondaryAction = { onOpenNewDebt(DebtDirection.I_OWE) }
+        )
         return
     }
 
@@ -1122,7 +1122,8 @@ private fun DebtEditorDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = com.dime.tracker.ui.dime.FormSpacing
             ) {
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                // Once money is recorded for it, turning a debt around would leave its entries going the wrong way.
+                if (isNew || (origin == null && initial.paidAmount <= 0.005)) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     com.dime.tracker.ui.dime.GlassSegmentedPicker(direction, DebtDirection.entries.map { it to it.label }, { direction = it })
                 }
 

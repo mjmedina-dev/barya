@@ -615,21 +615,32 @@ class DimeDatabase private constructor(context: Context) :
             put("source", budget.sourceKey)
         }
 
+        fun cycleOf(id: Long): List<String?>? =
+            rawQuery("SELECT period, cycle_anchor, cycle_day, custom_start FROM budgets WHERE id = ?", arrayOf(id.toString())).use { c ->
+                if (c.moveToFirst()) List(4) { c.getString(it) } else null
+            }
+        val before = existingId?.let(::cycleOf)
+
         if (existingId != null) {
             update("budgets", cv, "id = ?", arrayOf(existingId.toString()))
         } else {
             insert("budgets", null, cv)
         }
 
-        // Keep category budgets aligned when the overall budget's cycle changes
-        if (budget.categoryId == null) {
+        // When the overall budget's cycle changes, category budgets that shared it follow; ones with their own keep it.
+        if (budget.categoryId == null && before != null && cycleOf(existingId) != before) {
             val cascade = ContentValues().apply {
                 put("period", budget.period.name)
                 put("cycle_anchor", budget.cycleAnchor.name)
                 if (budget.cycleDay != null) put("cycle_day", budget.cycleDay) else putNull("cycle_day")
                 if (budget.customStartEpochDay != null) put("custom_start", budget.customStartEpochDay) else putNull("custom_start")
             }
-            update("budgets", cascade, "category_id IS NOT NULL", null)
+            // IFNULL, as nothing equals NULL in SQL.
+            update(
+                "budgets", cascade,
+                "category_id IS NOT NULL AND IFNULL(period, '') = ? AND IFNULL(cycle_anchor, '') = ? AND IFNULL(cycle_day, '') || '' = ? AND IFNULL(custom_start, '') || '' = ?",
+                before.map { it.orEmpty() }.toTypedArray()
+            )
         }
         Unit
     }

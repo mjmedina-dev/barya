@@ -195,7 +195,10 @@ object DebtLedger {
         }
         val moves = ledger.transfersOf(debt.id)
         return LedgerChange(
-            transactions = kept.map { it.copy(debtId = null, debtPart = null, debtPair = null) },
+            // An expense a managed account paid for keeps its part, so it goes on counting as the user's spending.
+            transactions = kept.map {
+                it.copy(debtId = null, debtPart = it.debtPart.takeIf { part -> part == DebtPart.ORIGIN && !ledger.isLoan(it) }, debtPair = null)
+            },
             transfers = if (undoEntries) emptyList() else moves.map { it.copy(debtId = null) },
             deletedDebtIds = setOf(debt.id),
             deletedTransactionIds = gone.mapTo(HashSet()) { it.id },

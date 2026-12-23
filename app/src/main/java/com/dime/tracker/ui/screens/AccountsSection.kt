@@ -518,7 +518,8 @@ internal fun AccountEditor(
         }
         com.dime.tracker.ui.dime.DeleteDialog(
             title = "Delete Account?",
-            message = balanceWarning + budgetNote,
+            message = balanceWarning + budgetNote +
+                if (!initial.included) " Its past transactions will start counting in your totals and budgets." else "",
             onDismiss = { confirmDelete = false },
             onDelete = onDelete
         )

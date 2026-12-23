@@ -29,6 +29,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -75,7 +77,6 @@ import com.dime.tracker.model.TimePeriod
 import com.dime.tracker.model.Transaction
 import com.dime.tracker.model.TransactionType
 import com.dime.tracker.ui.components.DimeDualAmountText
-import com.dime.tracker.ui.components.DimeEmptyState
 import com.dime.tracker.ui.components.DimeInsightsCard
 import com.dime.tracker.ui.dime.CategoryIcon
 import com.dime.tracker.ui.dime.DimeSheet
@@ -121,7 +122,7 @@ private enum class Frame(val label: String) { WEEK("Week"), MONTH("Month"), YEAR
 private enum class BarUnit { DAY, WEEK, MONTH }
 
 /** One bar: a day, a week or a month of the period. */
-private class ChartBucket(val start: LocalDate, val end: LocalDate, val label: String, val value: Double, val isCurrent: Boolean, val isFuture: Boolean)
+internal class ChartBucket(val start: LocalDate, val end: LocalDate, val label: String, val value: Double, val isCurrent: Boolean, val isFuture: Boolean)
 
 private fun frameRange(frame: Frame, today: LocalDate, mondayFirst: Boolean, offset: Int): Pair<LocalDate, LocalDate> = when (frame) {
     Frame.WEEK -> {
@@ -312,9 +313,7 @@ fun InsightsScreen(
     }) {
         val headerInset = com.dime.tracker.ui.dime.LocalHeaderInset.current
         if (past.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(top = 64.dp, bottom = clearance), contentAlignment = Alignment.Center) {
-                DimeEmptyState(iconRes = R.drawable.ic_sf_chart_bar, title = "No insights yet")
-            }
+            com.dime.tracker.ui.components.EmptyPage(R.drawable.ic_sf_chart_bar, "No insights yet")
         } else {
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -328,7 +327,7 @@ fun InsightsScreen(
                 DimeInsightsCard(
                     padding = PaddingValues(16.dp),
                     // Swiping the card goes to the period before or after, as its arrows do.
-                    modifier = Modifier.pointerInput(custom) {
+                    modifier = Modifier.pointerInput(custom, frame) {
                         if (custom) return@pointerInput
                         var moved = 0f
                         detectHorizontalDragGestures(
@@ -481,31 +480,31 @@ fun InsightsScreen(
                     is InsightsRoute.Bar -> open.title
                 }
                 SheetHeader(heading, onClose = { if (back) route = InsightsRoute.AllCategories else dismiss() }, back = back, modifier = Modifier.padding(horizontal = 20.dp))
-                Column(
-                    Modifier
-                        .padding(top = 12.dp)
-                        .heightIn(max = 560.dp)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp)
+                // The entries of a category's or a bar's page, newest first.
+                val entries = remember(open, expenses, past) {
+                    when (open) {
+                        is InsightsRoute.CategoryDetail -> expenses.filter { it.categoryId == open.categoryId }.sortedByDescending { it.dateEpochDay }
+                        is InsightsRoute.Bar -> past.filter { it.type == TransactionType.EXPENSE && it.dateEpochDay in open.start..open.end }.sortedByDescending { it.dateEpochDay }
+                        else -> emptyList<Transaction>()
+                    }
+                }
+                // Lazy: a year holds hundreds of entries, too many to build while the sheet slides up.
+                LazyColumn(
+                    modifier = Modifier.padding(top = 12.dp).heightIn(max = 560.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp)
                 ) {
                     when (open) {
-                        InsightsRoute.AllCategories -> breakdown.forEach { item ->
+                        InsightsRoute.AllCategories -> items(breakdown) { item ->
                             CategoryRow(item, settings) { route = InsightsRoute.CategoryDetail(item.category.id) }
                         }
-                        is InsightsRoute.CategoryDetail -> {
-                            val items = expenses.filter { it.categoryId == open.categoryId }.sortedByDescending { it.dateEpochDay }
-                            Box(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) { Amount(items.sumOf { it.amount }, settings, 34) }
-                            items.forEach { InsightsTransactionRow(it, categoriesById[it.categoryId], settings, onEditTransaction) }
-                        }
-                        InsightsRoute.Largest -> largest.forEach { InsightsTransactionRow(it, categoriesById[it.categoryId], settings, onEditTransaction) }
+                        InsightsRoute.Largest -> items(largest) { InsightsTransactionRow(it, categoriesById[it.categoryId], settings, onEditTransaction) }
                         InsightsRoute.Recurring -> {
-                            Box(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) { Amount(recurring.sumOf { monthly(it.first) }, settings, 34) }
-                            recurring.forEach { (tx, next) -> InsightsTransactionRow(tx, categoriesById[tx.categoryId], settings, onEditTransaction, subtitle = "${dueText(next, today)} · ${tx.repeatCycle.shortLabel}") }
+                            item { Box(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) { Amount(recurring.sumOf { monthly(it.first) }, settings, 34) } }
+                            items(recurring) { (tx, next) -> InsightsTransactionRow(tx, categoriesById[tx.categoryId], settings, onEditTransaction, subtitle = "${dueText(next, today)} · ${tx.repeatCycle.shortLabel}") }
                         }
-                        is InsightsRoute.Bar -> {
-                            val items = past.filter { it.type == TransactionType.EXPENSE && it.dateEpochDay in open.start..open.end }.sortedByDescending { it.dateEpochDay }
-                            Box(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) { Amount(items.sumOf { it.amount }, settings, 34) }
-                            items.forEach { InsightsTransactionRow(it, categoriesById[it.categoryId], settings, onEditTransaction) }
+                        is InsightsRoute.CategoryDetail, is InsightsRoute.Bar -> {
+                            item { Box(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) { Amount(entries.sumOf { it.amount }, settings, 34) } }
+                            items(entries) { InsightsTransactionRow(it, categoriesById[it.categoryId], settings, onEditTransaction) }
                         }
                     }
                 }
@@ -516,11 +515,13 @@ fun InsightsScreen(
 
 /** Dime's InsightsBarChart: tracks with bars that spring up, a dashed average line, and each bar's label below. */
 @Composable
-private fun InsightsBarChart(
+internal fun InsightsBarChart(
     bars: List<ChartBucket>,
     average: Double,
     emptyText: String,
     currency: CurrencyOption,
+    /** The first launch's picture: there and gone in a moment, so its bars are up at once. */
+    quick: Boolean = false,
     onSelect: (ChartBucket) -> Unit
 ) {
     val colors = BaryaTheme.colors
@@ -554,8 +555,8 @@ private fun InsightsBarChart(
                         val target = if (b.value > 0) max(8f, height * (b.value / maxV).toFloat()) else 0f
                         val grow = remember { Animatable(0f) }
                         LaunchedEffect(target) {
-                            delay(i * 18L)
-                            grow.animateTo(target, spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessLow))
+                            if (!quick) delay(i * 18L)
+                            grow.animateTo(target, spring(dampingRatio = 0.85f, stiffness = if (quick) 700f else Spring.StiffnessLow))
                         }
                         val track = colors.primaryText.copy(alpha = if (b.isFuture) trackAlpha / 2 else trackAlpha)
                         val fill = colors.primaryText.copy(alpha = if (highlightsCurrent && !b.isCurrent) 0.55f else 1f)
@@ -638,7 +639,7 @@ private fun Amount(amount: Double, settings: AppSettings, size: Int, signed: Boo
 
 /** Dime's `InsightsChangeLabel`: an arrow and a percentage, red for more spending, green for less. */
 @Composable
-private fun ChangeLabel(percent: Int, previous: String, modifier: Modifier = Modifier) {
+internal fun ChangeLabel(percent: Int, previous: String, modifier: Modifier = Modifier) {
     val tint = if (percent > 0) BaryaTheme.colors.alertRed else BaryaTheme.colors.incomeGreen
     Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier) {
         Icon(
@@ -716,7 +717,7 @@ private fun InsightsTransactionRow(
 }
 
 @Composable
-private fun Chevron(icon: Int, description: String, enabled: Boolean, onClick: () -> Unit) {
+internal fun Chevron(icon: Int, description: String, enabled: Boolean, onClick: () -> Unit) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier

@@ -2,14 +2,12 @@ package com.dime.tracker.ui.dime
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,10 +46,13 @@ fun EmojiPicker(emoji: String, choices: List<String>, onPick: (String) -> Unit, 
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
-        Column(Modifier.horizontalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            choices.chunked((choices.size + rows - 1) / rows).forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row.forEach { candidate ->
+        // A column at a time, as it scrolls into view: there are about a hundred, and most are never seen.
+        val perRow = (choices.size + rows - 1) / rows
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(perRow) { column ->
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (index in column until choices.size step perRow) {
+                        val candidate = choices[index]
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier

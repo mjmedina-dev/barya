@@ -2,6 +2,7 @@ package com.dime.tracker.ui.theme
 
 import android.app.Activity
 import android.provider.Settings
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -57,6 +58,9 @@ data class BaryaColors(
     val budgetRed: Color,
     val yellow: Color,
     val switchGreen: Color,
+    /** The app icon's two layers in this theme's colours. */
+    @DrawableRes val iconBackground: Int,
+    @DrawableRes val iconForeground: Int,
     // Exact Dime Settings icon square colors (100..130 in Assets.xcassets)
     val badgeBlue: Color = Color(0xFF279AF4),      // 100 / 115
     val badgeOrange: Color = Color(0xFFFE724E),    // 101
@@ -98,7 +102,9 @@ private val DimeLightColors = BaryaColors(
     alertRed = Color(0xFFC9281C),
     budgetRed = Color(0xFFC43A3C),
     yellow = Color(0xFFFDCC41),
-    switchGreen = Color(0xFF34C759)
+    switchGreen = Color(0xFF34C759),
+    iconBackground = R.drawable.ic_launcher_background_light,
+    iconForeground = R.drawable.ic_launcher_foreground_light
 )
 
 private val DimeDarkColors = BaryaColors(
@@ -120,7 +126,9 @@ private val DimeDarkColors = BaryaColors(
     alertRed = Color(0xFFFF6B60),
     budgetRed = Color(0xFFF17879),
     yellow = Color(0xFFFDCC41),
-    switchGreen = Color(0xFF30D158)
+    switchGreen = Color(0xFF30D158),
+    iconBackground = R.drawable.ic_launcher_background,
+    iconForeground = R.drawable.ic_launcher_foreground
 )
 
 /** Pink theme built from Blush #FFC4C4, Cream #FCF5EE and Raspberry #D4497D. */
@@ -147,7 +155,9 @@ private val DimePinkColors = BaryaColors(
     alertRed = Color(0xFFC0222A),
     budgetRed = Color(0xFFB81F47),
     yellow = Color(0xFFFDCC41),
-    switchGreen = PinkRaspberry
+    switchGreen = PinkRaspberry,
+    iconBackground = R.drawable.ic_launcher_background_pink,
+    iconForeground = R.drawable.ic_launcher_foreground_pink
 )
 
 /** Coastal theme built from Sand #EAE0CF, Dusty Blue #94B4C1 and Navy #213448. */
@@ -175,7 +185,9 @@ private val DimeCoastalColors = BaryaColors(
     alertRed = Color(0xFFA82A22),
     budgetRed = Color(0xFF9E2F3A),
     yellow = Color(0xFFFDCC41),
-    switchGreen = Color(0xFF3E6479)
+    switchGreen = Color(0xFF3E6479),
+    iconBackground = R.drawable.ic_launcher_background_coastal,
+    iconForeground = R.drawable.ic_launcher_foreground_coastal
 )
 
 @Immutable

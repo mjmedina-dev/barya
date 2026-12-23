@@ -1,6 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Barya" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#0A0A0C</item>
-    </style>
+    <style name="Theme.Barya.System" parent="Theme.Barya.Dark" />
 </resources>

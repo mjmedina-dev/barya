@@ -88,11 +88,11 @@ enum class LaunchShortcutAction {
 }
 
 enum class ThemeMode(val label: String) {
-    SYSTEM("System"),
     LIGHT("Light"),
     DARK("Dark"),
     PINK("Pink"),
-    COASTAL("Coastal")
+    COASTAL("Coastal"),
+    SYSTEM("System")
 }
 
 enum class WidgetStyle(val label: String) {
@@ -273,7 +273,7 @@ data class DebtSummary(
 @Immutable
 data class AppSettings(
     val currencyCode: String = "PHP",
-    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val themeMode: ThemeMode = ThemeMode.LIGHT,
     val appFont: AppFontChoice = AppFontChoice.ROUNDED,
     val numberEntryMode: NumberEntryMode = NumberEntryMode.DECIMAL,
     val startWeekOnMonday: Boolean = false,
@@ -932,7 +932,12 @@ object DimeAnalytics {
         // until it's paid back. A loan from an earlier cycle counted in that cycle, so it doesn't lower every
         // cycle after it.
         val lentOut = if (budget.categoryId == null) {
+            // A budget on one account counts only what was lent from it.
+            val lentFromIt = budget.sourceAccountId?.let { id ->
+                allTransactions.mapNotNullTo(HashSet()) { tx -> tx.debtId.takeIf { tx.debtPart == DebtPart.ORIGIN && tx.accountId == id } }
+            }
             allDebts
+                .filter { lentFromIt == null || it.id in lentFromIt }
                 .filter {
                     it.direction == DebtDirection.OWED_TO_ME && !it.isSettled && it.remainingAmount > 0.005 &&
                         it.createdEpochDay in startEpoch..minOf(endEpoch, refEpoch)

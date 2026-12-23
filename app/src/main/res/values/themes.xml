@@ -1,4 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The window behind the app and the splash as it opens, in each theme's page colour (primaryBackground in Theme.kt).
+     The first launch uses Theme.Barya, which is Light like a new install. -->
 <resources>
-    <style name="Theme.Barya" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.Barya" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/page_light</item>
+    </style>
+    <style name="Theme.Barya.Dark" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/page_dark</item>
+    </style>
+    <style name="Theme.Barya.Pink">
+        <item name="android:windowBackground">@color/page_pink</item>
+    </style>
+    <style name="Theme.Barya.Coastal">
+        <item name="android:windowBackground">@color/page_coastal</item>
+    </style>
+    <!-- Follows the phone: values-night has the dark one. -->
+    <style name="Theme.Barya.System" />
+
+    <color name="page_light">#E6E7EC</color>
+    <color name="page_dark">#000000</color>
+    <color name="page_pink">#FCF5EE</color>
+    <color name="page_coastal">#EAE0CF</color>
 </resources>

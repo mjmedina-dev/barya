@@ -16,6 +16,7 @@ import com.dime.tracker.data.SettingsStore
 import com.dime.tracker.model.AppSettings
 import com.dime.tracker.model.DimeAnalytics
 import com.dime.tracker.model.LaunchShortcutAction
+import java.time.LocalDate
 import java.time.ZoneId
 
 /**
@@ -94,7 +95,9 @@ object BaryaReminderScheduler {
             zoneId = ZoneId.systemDefault(),
             hour = hour,
             minute = minute,
-            forceTomorrow = forceTomorrow
+            // The random time saved after today's reminder is tomorrow's.
+            forceTomorrow = forceTomorrow ||
+                (settings.reminderRandomTime && SettingsStore.reminderFiredOn(appContext) == LocalDate.now().toEpochDay())
         )
         alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, pendingIntent)
     }

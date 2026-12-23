@@ -5,29 +5,10 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Theme-coloured (coastal) background -->
-    <path android:pathData="M0,0h108v108h-108z">
+    <!-- The coastal theme's colour, behind everything and through the open face of the coin. -->
+    <path android:fillType="evenOdd" android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
-            <gradient
-                android:endColor="#213448"
-                android:endX="54"
-                android:endY="108"
-                android:startColor="#94B4C1"
-                android:startX="54"
-                android:startY="0"
-                android:type="linear" />
-        </aapt:attr>
-    </path>
-    <!-- Subtle top ambient studio highlight -->
-    <path android:pathData="M0,0h108v108h-108z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:centerX="54"
-                android:centerY="18"
-                android:endColor="#00000000"
-                android:gradientRadius="68"
-                android:startColor="#24FFFFFF"
-                android:type="radial" />
+            <gradient android:type="linear" android:startX="54" android:startY="14" android:endX="54" android:endY="96" android:startColor="#35506C" android:endColor="#182838" />
         </aapt:attr>
     </path>
 </vector>

@@ -117,16 +117,19 @@ fun AddTransactionSheet(
     var done by remember { mutableStateOf(false) }
     // Which account the money moves through. An edited entry keeps its own (none stays none, so
     // fixing an old entry never moves money); a new one takes the last one used, else the first.
+    fun usualAccount(): Long? {
+        // Managed accounts are only ever picked on purpose, so personal spending never lands on one by default.
+        val own = accounts.filter { !it.isHeld }
+        return allTransactions.firstOrNull { own.any { a -> a.id == it.accountId } }?.accountId
+            ?: own.firstOrNull()?.id ?: accounts.firstOrNull()?.id
+    }
     var accountId by rememberSaveable(editingTransaction?.id) {
-        mutableStateOf(
-            if (editingTransaction != null) editingTransaction.accountId
-            else {
-                // Managed accounts are only ever picked on purpose, so personal spending never lands on one by default.
-                val own = accounts.filter { !it.isHeld }
-                allTransactions.firstOrNull { own.any { a -> a.id == it.accountId } }?.accountId
-                    ?: own.firstOrNull()?.id ?: accounts.firstOrNull()?.id
-            }
-        )
+        mutableStateOf(if (editingTransaction != null) editingTransaction.accountId else usualAccount())
+    }
+    var accountPicked by rememberSaveable(editingTransaction?.id) { mutableStateOf(false) }
+    // Opened from the tile, a widget or a shortcut, the sheet can be up before the accounts have loaded.
+    LaunchedEffect(accounts, allTransactions) {
+        if (editingTransaction == null && !accountPicked && !done) accountId = usualAccount()
     }
     var accountMenu by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -162,7 +165,7 @@ fun AddTransactionSheet(
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     // An entry that belongs to a debt keeps its type, and a loan or payment its category too.
-    val typeLocked = editingTransaction?.debtPart != null
+    val typeLocked = editingTransaction?.debtId != null
     val categoryLocked = typeLocked && categories.any { it.id == editingTransaction?.categoryId && it.systemKey == Category.SYSTEM_KEY_DEBT }
     val onManaged = accounts.any { it.id == accountId && it.isHeld }
     // A new expense on a managed account, waiting for "is this a debt?".
@@ -619,12 +622,14 @@ fun AddTransactionSheet(
                                     accounts.forEach { a ->
                                         com.dime.tracker.ui.dime.GlassPopoverRow("${a.type.emoji} ${a.name}", selected = a.id == accountId, detail = DimeAnalytics.formatCurrency(a.balance, currency), onClick = {
                                             accountId = a.id
+                                            accountPicked = true
                                             accountMenu = false
                                         })
                                     }
                                     // Logged in the totals, but no account's balance changes: money already counted elsewhere.
                                     com.dime.tracker.ui.dime.GlassPopoverRow(com.dime.tracker.ui.dime.NO_ACCOUNT, selected = accountId == null, subtitle = "Balances unchanged", onClick = {
                                         accountId = null
+                                        accountPicked = true
                                         accountMenu = false
                                     })
                                 }
@@ -691,7 +696,8 @@ fun AddTransactionSheet(
                                 templateId = editingTransaction?.templateId,
                                 // A series goes on from where it was; one that was stopped, from today.
                                 lastGeneratedEpochDay = editingTransaction?.lastGeneratedEpochDay
-                                    ?.takeIf { editingTransaction.dateEpochDay == dateEpochDay }
+                                    // Moved to another day before it repeated, it starts over; after, what it logged isn't logged again.
+                                    ?.takeIf { editingTransaction.dateEpochDay == dateEpochDay || allTransactions.any { it.templateId == editingTransaction.id } }
                                     ?.let { if (editingTransaction.repeatCycle == RepeatCycle.NONE) maxOf(it, LocalDate.now().toEpochDay()) else it },
                                 accountId = accountId?.takeIf { id -> accounts.any { it.id == id } },
                                 debtId = editingTransaction?.debtId,
@@ -811,7 +817,7 @@ fun AddTransactionSheet(
             },
             text = {
                 Text(
-                    text = when (editingTransaction.debtPart) {
+                    text = when (editingTransaction.debtPart.takeIf { editingTransaction.debtId != null }) {
                         com.dime.tracker.model.DebtPart.ORIGIN -> "The debt recorded with this transaction and its payments will also be deleted. You can undo this right after deleting."
                         null -> "You can undo this right after deleting."
                         else -> "This payment will be removed from the debt, along with its matching transaction if there is one. You can undo this right after deleting."

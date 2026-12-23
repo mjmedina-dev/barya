@@ -9,15 +9,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,51 +52,39 @@ import com.dime.tracker.ui.dime.appFont
 import com.dime.tracker.ui.theme.BaryaTheme
 import java.time.LocalDate
 
+/** A menu of themes, and the real Log screen on a small phone showing the one picked. */
 @Composable
-internal fun ThemePage(selected: ThemeMode, onSelect: (ThemeMode) -> Unit, onNext: () -> Unit) {
+internal fun ThemePage(selected: ThemeMode, onSelect: (ThemeMode) -> Unit) = BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
     val colors = BaryaTheme.colors
+    // The preview takes all the room there is; a screen too short for it scrolls.
+    val scrolls = maxHeight < 460.dp
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.primaryBackground)
-            .padding(WindowInsets.safeDrawing.asPaddingValues())
-            .padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 16.dp)
-            .wrapContentWidth().widthIn(max = 560.dp).fillMaxWidth(),
+        modifier = Modifier.fillMaxSize().then(if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier)
     ) {
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            // The preview takes all the room there is; a screen too short for it scrolls.
-            val scrolls = maxHeight < 480.dp
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxSize().then(if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier)
-            ) {
-                Text("Choose your look", style = appFont(28, FontWeight.SemiBold), color = colors.primaryText, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
-                Text(
-                    "You can change this in Settings anytime.",
-                    style = appFont(17),
-                    color = colors.subtitleText,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
-                )
-                FormCard {
-                    DropdownRow("Theme", selected.label) { close ->
-                        ThemeMode.entries.forEach { mode ->
-                            GlassPopoverRow(mode.label, selected = mode == selected, onClick = { close(); onSelect(mode) })
-                        }
-                    }
-                }
-                BoxWithConstraints(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.fillMaxWidth().then(if (scrolls) Modifier.height(480.dp) else Modifier.weight(1f)).padding(vertical = 20.dp)
-                ) {
-                    // A phone's 19.5:9, a little short of the room there is.
-                    val height = minOf(maxHeight * 0.94f, maxWidth * 1.7f)
-                    ThemePreview(selected, width = height * 9f / 19.5f, height = height)
+        Text("Choose Your Look", style = appFont(28, FontWeight.SemiBold), color = colors.primaryText, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
+        Text(
+            "You can change this in Settings anytime.",
+            style = appFont(17),
+            color = colors.subtitleText,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
+        )
+        FormCard(Modifier.widthIn(max = 520.dp)) {
+            DropdownRow("Theme", selected.label) { close ->
+                ThemeMode.entries.forEach { mode ->
+                    GlassPopoverRow(mode.label, selected = mode == selected, onClick = { close(); onSelect(mode) })
                 }
             }
         }
-        WhiteButton("Continue", onClick = onNext)
+        BoxWithConstraints(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.fillMaxWidth().then(if (scrolls) Modifier.height(480.dp) else Modifier.weight(1f)).padding(top = 16.dp, bottom = 22.dp)
+        ) {
+            // A phone's 19.5:9, a little short of the room there is.
+            val height = minOf(maxHeight * 0.96f, maxWidth * 1.7f)
+            ThemePreview(selected, width = height * 9f / 19.5f, height = height)
+        }
     }
 }
 

@@ -31,12 +31,15 @@ import com.dime.tracker.model.TransactionType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -115,47 +118,49 @@ class DimeViewModel @JvmOverloads constructor(
             // quick-add sheet opened straight from the tile.
             .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val uiState: StateFlow<BaryaUiState> = combine(
-        combine(repository.categories, repository.transactions, repository.budgets) { c, t, b -> Triple(c, t, b) },
+    /** The entries and categories with their lookups, rebuilt only when one of the two changes. */
+    private class Indexed(val categories: List<Category>, val transactions: List<Transaction>) {
+        val categoriesById = categories.associateBy { it.id }
+        val transactionsById = transactions.associateBy { it.id }
+    }
+
+    /** Everything worked out from the saved data. A new period, theme or other setting that budgets don't use leaves it as it is. */
+    private val derived: Flow<BaryaUiState> = combine(
+        combine(repository.categories, repository.transactions) { c, t -> Indexed(c, t) },
+        repository.budgets,
         combine(repository.debts, _today) { d, day -> d to day },
-        repository.settings,
-        _selectedPeriod,
+        repository.settings.map { it.startWeekOnMonday to it.incomeAddsToBudget }.distinctUntilChanged(),
         // Hiding or showing an account changes what budgets count, so the accounts are an input too.
         repository.accounts
-    ) { (categories, transactions, budgets), (debts, today), settings, period, _ ->
-        val catMap = categories.associateBy { it.id }
-        val txMap = transactions.associateBy { it.id }
-
+    ) { indexed, budgets, (debts, today), (startWeekOnMonday, incomeAddsToBudget), _ ->
         val allStatuses = budgets.map { budget ->
             DimeAnalytics.calculateBudgetStatus(
                 budget = budget,
-                allTransactions = transactions,
-                categoriesById = catMap,
+                allTransactions = indexed.transactions,
+                categoriesById = indexed.categoriesById,
                 referenceDate = today,
-                startWeekOnMonday = settings.startWeekOnMonday,
+                startWeekOnMonday = startWeekOnMonday,
                 allDebts = debts,
-                incomeAddsToBudget = settings.incomeAddsToBudget
+                incomeAddsToBudget = incomeAddsToBudget
             )
         }
 
-        val overall = allStatuses.firstOrNull { it.budget.categoryId == null }
-        val categoryStatuses = allStatuses.filter { it.budget.categoryId != null }
-        val debtSummary = DimeAnalytics.calculateDebtSummary(debts)
-
         BaryaUiState(
-            categories = categories,
-            categoriesById = catMap,
-            transactions = transactions,
-            transactionsById = txMap,
+            categories = indexed.categories,
+            categoriesById = indexed.categoriesById,
+            transactions = indexed.transactions,
+            transactionsById = indexed.transactionsById,
             budgets = budgets,
             debts = debts,
-            debtSummary = debtSummary,
-            settings = settings,
-            selectedPeriod = period,
-            overallBudgetStatus = overall,
-            categoryBudgetStatuses = categoryStatuses,
+            debtSummary = DimeAnalytics.calculateDebtSummary(debts),
+            overallBudgetStatus = allStatuses.firstOrNull { it.budget.categoryId == null },
+            categoryBudgetStatuses = allStatuses.filter { it.budget.categoryId != null },
             today = today
         )
+    }
+
+    val uiState: StateFlow<BaryaUiState> = combine(derived, repository.settings, _selectedPeriod) { state, settings, period ->
+        state.copy(settings = settings, selectedPeriod = period)
     }
         .flowOn(Dispatchers.Default)
         .stateIn(

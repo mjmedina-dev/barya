@@ -40,7 +40,6 @@ import com.dime.tracker.data.GoalMove
 import com.dime.tracker.model.AppSettings
 import com.dime.tracker.model.DimeAnalytics
 import com.dime.tracker.ui.components.DimeBudgetMeter
-import com.dime.tracker.ui.components.DimeEmptyState
 import com.dime.tracker.ui.components.DimeInsightsCard
 import com.dime.tracker.ui.dime.DimeAlertDialog
 import com.dime.tracker.ui.dime.DimeDatePicker
@@ -87,14 +86,12 @@ internal fun GoalsContent(
     }
 
     if (goals.isEmpty()) {
-        com.dime.tracker.ui.components.PlanEmptyBox {
-            DimeEmptyState(
-                iconRes = R.drawable.ic_sf_plus,
-                title = "No savings goals yet.\nCreate a goal to start saving.",
-                actionLabel = "New Goal",
-                onAction = { editing = Goal(name = "", targetAmount = 0.0) }
-            )
-        }
+        com.dime.tracker.ui.components.EmptyPage(
+            iconRes = R.drawable.ic_sf_plus,
+            title = "No savings goals yet",
+            actionLabel = "New Goal",
+            onAction = { editing = Goal(name = "", targetAmount = 0.0) }
+        )
     } else {
         LazyColumn(
             verticalArrangement = Arrangement.spacedBy(12.dp),

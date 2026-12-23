@@ -48,8 +48,13 @@ private class PopoverBackdrop(val haze: HazeState) {
 
 private val LocalPopoverBackdrop = staticCompositionLocalOf<PopoverBackdrop?> { null }
 
+/** [blursQuickly]'s answer, which never changes: asked of the system once, not each time a sheet opens. */
+private var quickBlur: Boolean? = null
+
 /** Whether the phone blurs quickly: it needs Android 12, and enough memory. Others get solid menus. */
-private fun blursQuickly(context: Context): Boolean {
+private fun blursQuickly(context: Context): Boolean = quickBlur ?: measureBlur(context).also { quickBlur = it }
+
+private fun measureBlur(context: Context): Boolean {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
     val manager = context.getSystemService(ActivityManager::class.java) ?: return false
     val memory = ActivityManager.MemoryInfo().also(manager::getMemoryInfo).totalMem

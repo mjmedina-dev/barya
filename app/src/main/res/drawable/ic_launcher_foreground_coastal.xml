@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Two colours: the coastal theme's behind everything, and one for the coin's rim and the peso. -->
+    <!-- The coin's edge, then its rim. -->
+    <path
+        android:fillColor="#A9997C"
+        android:fillType="evenOdd"
+        android:pathData="M54,55.4m-28.5,0a28.5,28.5 0,1 1,57 0a28.5,28.5 0,1 1,-57 0M54,55.4m-22.6,0a22.6,22.6 0,1 0,45.2 0a22.6,22.6 0,1 0,-45.2 0" />
+    <path android:fillType="evenOdd" android:pathData="M54,53.2m-28.5,0a28.5,28.5 0,1 1,57 0a28.5,28.5 0,1 1,-57 0M54,53.2m-22.6,0a22.6,22.6 0,1 0,45.2 0a22.6,22.6 0,1 0,-45.2 0">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="34" android:startY="28" android:endX="74" android:endY="78" android:startColor="#F8F1E4" android:endColor="#DCCDB2" />
+        </aapt:attr>
+    </path>
+    <!-- The peso: its edge, then its face, in the rim's own gradient. -->
+    <group android:translateX="-1" android:translateY="0.6">
+        <path
+            android:fillColor="#A9997C"
+            android:fillType="evenOdd"
+            android:pathData="M46.5,37.4 H56.2 C62.2,37.4 66.4,41.5 66.4,47.5 C66.4,53.5 62.2,57.6 56.2,57.6 H50.7 V67.4 C50.7,68.3 50.0,69.0 49.1,69.0 H47.1 C46.2,69.0 45.5,68.3 45.5,67.4 V38.4 C45.5,37.8 45.9,37.4 46.5,37.4 Z M50.7,42.0 V53.0 H55.9 C59.2,53.0 61.2,50.8 61.2,47.5 C61.2,44.2 59.2,42.0 55.9,42.0 H50.7 Z" />
+        <path
+            android:fillColor="#A9997C"
+            android:fillType="evenOdd"
+            android:pathData="M41.6,44 H68.4 C69.0,44 69.5,44.5 69.5,45.1 C69.5,45.7 69.0,46.2 68.4,46.2 H41.6 C41.0,46.2 40.5,45.7 40.5,45.1 C40.5,44.5 41.0,44 41.6,44 Z M41.6,48.8 H68.4 C69.0,48.8 69.5,49.3 69.5,49.9 C69.5,50.5 69.0,51 68.4,51 H41.6 C41.0,51 40.5,50.5 40.5,49.9 C40.5,49.3 41.0,48.8 41.6,48.8 Z" />
+    </group>
+    <group android:translateX="-1" android:translateY="-0.5">
+        <path android:fillType="evenOdd" android:pathData="M46.5,37.4 H56.2 C62.2,37.4 66.4,41.5 66.4,47.5 C66.4,53.5 62.2,57.6 56.2,57.6 H50.7 V67.4 C50.7,68.3 50.0,69.0 49.1,69.0 H47.1 C46.2,69.0 45.5,68.3 45.5,67.4 V38.4 C45.5,37.8 45.9,37.4 46.5,37.4 Z M50.7,42.0 V53.0 H55.9 C59.2,53.0 61.2,50.8 61.2,47.5 C61.2,44.2 59.2,42.0 55.9,42.0 H50.7 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="35" android:startY="28.5" android:endX="75" android:endY="78.5" android:startColor="#F8F1E4" android:endColor="#DCCDB2" />
+            </aapt:attr>
+        </path>
+        <path android:fillType="evenOdd" android:pathData="M41.6,44 H68.4 C69.0,44 69.5,44.5 69.5,45.1 C69.5,45.7 69.0,46.2 68.4,46.2 H41.6 C41.0,46.2 40.5,45.7 40.5,45.1 C40.5,44.5 41.0,44 41.6,44 Z M41.6,48.8 H68.4 C69.0,48.8 69.5,49.3 69.5,49.9 C69.5,50.5 69.0,51 68.4,51 H41.6 C41.0,51 40.5,50.5 40.5,49.9 C40.5,49.3 41.0,48.8 41.6,48.8 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="35" android:startY="28.5" android:endX="75" android:endY="78.5" android:startColor="#F8F1E4" android:endColor="#DCCDB2" />
+            </aapt:attr>
+        </path>
+    </group>
+</vector>
