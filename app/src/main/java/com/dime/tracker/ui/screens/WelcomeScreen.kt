@@ -1,4 +1,4 @@
-// First launch: what Barya does, in pictures to play with, then the theme, the accounts, the categories and the last
+// First launch: what Barya does, in moving pictures, then the theme, the accounts, the categories and the last
 // touches. One page after another, as in Receiptify (ui/WelcomeScreen.kt).
 package com.dime.tracker.ui.screens
 
@@ -203,7 +203,7 @@ fun WelcomeScreen(
 
     fun go(page: Int) {
         val to = page.coerceIn(steps.indices)
-        scope.launch { if (still) pager.scrollToPage(to) else pager.animateScrollToPage(to, animationSpec = tween(260, easing = FastOutSlowInEasing)) }
+        scope.launch { if (still) pager.scrollToPage(to) else pager.animateScrollToPage(to, animationSpec = spring(0.9f, 300f)) }
     }
     fun finish() {
         // The page may stay for a moment: a second tap mustn't save the accounts twice.
@@ -233,7 +233,7 @@ fun WelcomeScreen(
     }
 
     // Everything but the coin appears as it glides into place.
-    val rest = animateFloatAsState(if (introPlayed || still) 1f else 0f, tween(180), label = "rest")
+    val rest = animateFloatAsState(if (introPlayed || still) 1f else 0f, tween(500), label = "rest")
     val faded = Modifier.graphicsLayer { alpha = rest.value }
     val step by remember { derivedStateOf { steps[pager.currentPage] } }
     Column(
@@ -348,10 +348,10 @@ private fun CoinPicture(intro: Boolean, onPlayed: () -> Unit) {
     var center by remember { mutableFloatStateOf(Float.NaN) }
     LaunchedEffect(center.isNaN()) {
         if (center.isNaN() || travel.value >= 1f) return@LaunchedEffect
-        stage.animateTo(1f, tween(260, easing = FastOutSlowInEasing))
+        stage.animateTo(1f, tween(700, easing = FastOutSlowInEasing))
         onPlayed()
-        launch { spin.animateTo(360f, spring(0.85f, 200f)); spin.snapTo(0f) }
-        travel.animateTo(1f, spring(0.9f, 450f))
+        launch { spin.animateTo(360f, spring(0.8f, 60f)); spin.snapTo(0f) }
+        travel.animateTo(1f, spring(0.85f, 110f))
     }
     Box(
         Modifier
@@ -373,7 +373,7 @@ private fun CoinPicture(intro: Boolean, onPlayed: () -> Unit) {
             .padding(44.dp)
             .clickable(remember { MutableInteractionSource() }, null) {
                 haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                if (!still && travel.value > 0.95f) scope.launch { spin.snapTo(0f); spin.animateTo(360f, spring(0.75f, 220f)); spin.snapTo(0f) }
+                if (!still && travel.value > 0.95f) scope.launch { spin.snapTo(0f); spin.animateTo(360f, spring(0.7f, 90f)); spin.snapTo(0f) }
             }
             .clearAndSetSemantics {},
     ) { BaryaIcon(176.dp) }

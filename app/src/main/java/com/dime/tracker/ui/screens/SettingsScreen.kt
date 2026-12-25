@@ -124,6 +124,7 @@ fun SettingsScreen(
     onExportBackup: () -> Unit = {},
     onRestoreBackup: () -> Unit = {},
     onExportSpreadsheet: () -> Unit = {},
+    onBuyCoffee: () -> Unit = {},
     /** When a backup was last saved (millis), or 0. */
     lastBackupAt: Long = 0L,
     /** Test copy only: fills the app with sample entries, accounts and managed money. Null hides the row. */
@@ -231,6 +232,7 @@ fun SettingsScreen(
                 onOpenWeekStart = { showWeekStartDialog = true },
                 onOpenWidgetStyle = { showWidgetStyleDialog = true },
                 onOpenLicenses = { showLicensesDialog = true },
+                onBuyCoffee = onBuyCoffee,
                 onOpenPasscode = { showPasscodeDialog = true },
                 onOpenResetConfirm = { showResetConfirm = true },
                 onToggleReminder = ::toggleReminder,
@@ -812,6 +814,7 @@ private fun SettingsRootContent(
     onOpenWeekStart: () -> Unit,
     onOpenWidgetStyle: () -> Unit,
     onOpenLicenses: () -> Unit,
+    onBuyCoffee: () -> Unit,
     onOpenPasscode: () -> Unit,
     onOpenResetConfirm: () -> Unit,
     onToggleReminder: (Boolean) -> Unit,
@@ -984,6 +987,12 @@ private fun SettingsRootContent(
                     SettingsHairline(start = 16.dp)
                     SettingsActionRow("Reset to Sample Data (Debug)", onLoadSampleData)
                 }
+            }
+        }
+
+        item(key = "section_support") {
+            SettingsSection("Support") {
+                SettingsLinkRow(R.drawable.ic_coffee, colors.badgeOrange, "Buy Me a Coffee", onClick = onBuyCoffee)
             }
         }
 

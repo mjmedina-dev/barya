@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A cup of coffee, steaming. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp" android:height="20dp"
+    android:viewportWidth="20" android:viewportHeight="20">
+    <path android:pathData="M3,7.5H14V13.2C14,15.3 12.3,17 10.2,17H6.8C4.7,17 3,15.3 3,13.2Z" android:fillColor="#FF000000" />
+    <path android:pathData="M14,9H15.2C16.6,9 17.6,10 17.6,11.4C17.6,12.8 16.6,13.8 15.2,13.8H13.8"
+        android:strokeColor="#FF000000" android:strokeWidth="1.6" android:strokeLineCap="round" />
+    <path android:pathData="M6.4,5.2V2.8M10.6,5.2V2.8" android:strokeColor="#FF000000" android:strokeWidth="1.6" android:strokeLineCap="round" />
+</vector>

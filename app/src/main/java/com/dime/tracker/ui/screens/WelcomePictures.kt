@@ -1,12 +1,11 @@
 // First launch: Log, Insights and Budgets as they look in the app, built from the same parts, with made-up entries.
-// Each plays once, while its page is still sliding in, then can be tried. Nothing in them is saved.
+// Each plays once, while its page is still sliding in. Insights can be tried, too. Nothing in them is saved.
 package com.dime.tracker.ui.screens
 
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -18,9 +17,6 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,8 +27,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,7 +40,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -57,7 +50,6 @@ import com.dime.tracker.model.DimeAnalytics
 import com.dime.tracker.ui.components.DimeBudgetMeter
 import com.dime.tracker.ui.components.DimeDualAmountText
 import com.dime.tracker.ui.components.DimeInsightsCard
-import com.dime.tracker.ui.components.dimePressableScale
 import com.dime.tracker.ui.dime.CategoryIcon
 import com.dime.tracker.ui.dime.DayHeader
 import com.dime.tracker.ui.dime.TransactionRow
@@ -67,17 +59,17 @@ import com.dime.tracker.ui.theme.LocalReducedMotion
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
-import kotlin.math.abs
+import kotlinx.coroutines.delay
 
 /** An amount in the app's two tones that rolls over to its new value. */
 @Composable
-private fun RollingAmount(amount: Double, currency: CurrencyOption, style: TextStyle, modifier: Modifier = Modifier, color: Color = BaryaTheme.colors.primaryText) = AnimatedContent(
+private fun RollingAmount(amount: Double, currency: CurrencyOption, style: TextStyle, modifier: Modifier = Modifier) = AnimatedContent(
     amount, modifier, label = "roll",
     transitionSpec = {
-        (slideInVertically(spring(0.9f, 1400f)) { it / 2 } + fadeIn(tween(90))) togetherWith
-            (slideOutVertically(tween(90)) { -it / 2 } + fadeOut(tween(60))) using SizeTransform(clip = false)
+        (slideInVertically(spring(0.8f, 500f)) { it / 2 } + fadeIn(tween(180))) togetherWith
+            (slideOutVertically(tween(160)) { -it / 2 } + fadeOut(tween(100))) using SizeTransform(clip = false)
     },
-) { DimeDualAmountText(DimeAnalytics.splitCurrency(it, currency), style, digitColor = color) }
+) { DimeDualAmountText(DimeAnalytics.splitCurrency(it, currency), style, digitColor = BaryaTheme.colors.primaryText) }
 
 /** What tapping the picture does. */
 @Composable
@@ -102,14 +94,18 @@ private val Samples = listOf(
     Sample("Ride home", "Transport", "🚌", Color(0xFF279AF4), 48.0),
 )
 
-/** The Log screen: what was spent today over its entries. The add button logs the next one. */
+/** The Log screen: what was spent today over its entries, which come in quickly, one after another. */
 @Composable
 internal fun LoggingPicture(here: Boolean, currency: CurrencyOption) {
     val colors = BaryaTheme.colors
     val still = LocalReducedMotion.current
-    val tap = rememberTap()
-    var count by remember { mutableIntStateOf(if (still) 1 else 0) }
-    LaunchedEffect(here) { if (here && count == 0) count = 1 }
+    var count by remember { mutableIntStateOf(if (still) Samples.size else 0) }
+    LaunchedEffect(here) {
+        while (here && count < Samples.size) {
+            delay(if (count == 0) 120 else 350)
+            count++
+        }
+    }
     val spent = Samples.take(count).sumOf { it.amount }
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth().clearAndSetSemantics {}) {
         Text("Spent today", style = appFont(20, FontWeight.Medium), color = colors.subtitleText)
@@ -120,8 +116,8 @@ internal fun LoggingPicture(here: Boolean, currency: CurrencyOption) {
             Samples.forEachIndexed { i, sample ->
                 AnimatedVisibility(
                     i < count,
-                    enter = expandVertically(spring(1f, 1400f)) + fadeIn(tween(100)),
-                    exit = shrinkVertically(spring(1f, 1400f)) + fadeOut(tween(80)),
+                    enter = expandVertically(spring(0.9f, 500f)) + fadeIn(tween(220)),
+                    exit = shrinkVertically(spring(1f, 600f)) + fadeOut(tween(140)),
                 ) {
                     TransactionRow(
                         title = sample.note,
@@ -134,20 +130,6 @@ internal fun LoggingPicture(here: Boolean, currency: CurrencyOption) {
                 }
             }
         }
-        val interaction = remember { MutableInteractionSource() }
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .dimePressableScale(interaction, 0.92f)
-                .size(76.dp, 48.dp)
-                .clip(CircleShape)
-                .background(colors.darkBackground)
-                .clickable(interaction, null) {
-                    tap()
-                    count = if (count == Samples.size) 0 else count + 1
-                },
-        ) { Icon(painterResource(R.drawable.ic_plus_bold), null, tint = colors.lightIcon, modifier = Modifier.size(20.dp)) }
-        Hint(if (count == Samples.size) "Tap to start over" else "Tap to log one", Modifier.padding(top = 8.dp))
     }
 }
 
@@ -198,7 +180,7 @@ internal fun InsightsPicture(here: Boolean, currency: CurrencyOption) {
             )
             Box(Modifier.padding(top = 16.dp)) {
                 InsightsBarChart(
-                    bars = bars, average = if (grown) week.average() else 0.0, emptyText = "", currency = currency, quick = true,
+                    bars = bars, average = if (grown) week.average() else 0.0, emptyText = "", currency = currency,
                     onSelect = { bar -> tap(); bars.indexOf(bar).let { selected = if (selected == it) null else it } },
                 )
             }
@@ -210,32 +192,24 @@ internal fun InsightsPicture(here: Boolean, currency: CurrencyOption) {
 private const val OverallLimit = 5000.0
 private const val FoodLimit = 2000.0
 private const val CoffeeLimit = 800.0
+private const val FoodSpent = 960.0
+private const val CoffeeSpent = 330.0
 private const val OtherSpent = 950.0
 private const val DaysLeft = 12
 
-/** The Budgets page: the overall budget over two of its categories. Tapping a category spends on it, and both bars move. */
+/** The Budgets page: the overall budget over two of its categories. The bars fill up as the page arrives. */
 @Composable
 internal fun BudgetPicture(here: Boolean, currency: CurrencyOption) {
     val still = LocalReducedMotion.current
-    val tap = rememberTap()
     var started by remember { mutableStateOf(still) }
-    var food by remember { mutableStateOf(960.0) }
-    var coffee by remember { mutableStateOf(330.0) }
     LaunchedEffect(here) { if (here) started = true }
-    // Only the bars fill up as the page arrives; the amounts are there from the start, to be read at once.
-    val spent = food + coffee + OtherSpent
+    // Only the bars move; the amounts are there from the start, to be read at once.
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth().clearAndSetSemantics {}) {
-        OverallBudget(spent, started, currency)
+        OverallBudget(FoodSpent + CoffeeSpent + OtherSpent, started, currency)
         Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            // Once over its limit, the next tap starts it over.
-            CategoryBudget("🍔", "Food", FoodColor, food, FoodLimit, started, currency, Modifier.weight(1f)) {
-                tap(); food = if (food > FoodLimit) 960.0 else food + 320
-            }
-            CategoryBudget("☕", "Coffee", CoffeeColor, coffee, CoffeeLimit, started, currency, Modifier.weight(1f)) {
-                tap(); coffee = if (coffee > CoffeeLimit) 330.0 else coffee + 165
-            }
+            CategoryBudget("🍔", "Food", FoodColor, FoodSpent, FoodLimit, started, currency, Modifier.weight(1f))
+            CategoryBudget("☕", "Coffee", CoffeeColor, CoffeeSpent, CoffeeLimit, started, currency, Modifier.weight(1f))
         }
-        Hint("Tap Food or Coffee to spend", Modifier.padding(top = 14.dp))
     }
 }
 
@@ -243,10 +217,8 @@ internal fun BudgetPicture(here: Boolean, currency: CurrencyOption) {
 @Composable
 private fun Meter(spent: Double, limit: Double, started: Boolean, color: Color) {
     val still = LocalReducedMotion.current
-    val over = spent > limit
-    val part by animateFloatAsState(if (started) (spent / limit).toFloat().coerceAtMost(1f) else 0f, if (still) snap() else spring(0.9f, 600f), label = "part")
-    val fill by animateColorAsState(if (over) BaryaTheme.colors.budgetRed else color, tween(140), label = "fill")
-    DimeBudgetMeter(progressRatio = part, fillColor = fill, elapsedRatio = 0.6f)
+    val part by animateFloatAsState(if (started) (spent / limit).toFloat() else 0f, if (still) snap() else spring(0.85f, 120f), label = "part")
+    DimeBudgetMeter(progressRatio = part, fillColor = color, elapsedRatio = 0.6f)
 }
 
 @Composable
@@ -261,30 +233,30 @@ private fun OverallBudget(spent: Double, started: Boolean, currency: CurrencyOpt
         }
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            RollingAmount(abs(left), currency, appFont(34, FontWeight.SemiBold), color = if (left < 0) colors.budgetRed else colors.primaryText)
-            Text(if (left < 0) "over" else "left", style = appFont(17, FontWeight.Medium), color = colors.subtitleText, modifier = Modifier.padding(bottom = 4.dp))
+            DimeDualAmountText(DimeAnalytics.splitCurrency(left, currency), appFont(34, FontWeight.SemiBold), digitColor = colors.primaryText)
+            Text("left", style = appFont(17, FontWeight.Medium), color = colors.subtitleText, modifier = Modifier.padding(bottom = 4.dp))
         }
         Spacer(Modifier.height(12.dp))
         Meter(spent, OverallLimit, started, colors.darkBackground)
         Spacer(Modifier.height(12.dp))
         Text("${money(spent)} spent of ${money(OverallLimit)}", style = appFont(15, FontWeight.Medium), color = colors.subtitleText)
-        Text("${money(DimeAnalytics.roundToCents(left.coerceAtLeast(0.0) / DaysLeft))} a day for $DaysLeft days", style = appFont(15, FontWeight.Medium), color = colors.subtitleText, modifier = Modifier.padding(top = 2.dp))
+        Text("${money(DimeAnalytics.roundToCents(left / DaysLeft))} a day for $DaysLeft days", style = appFont(15, FontWeight.Medium), color = colors.subtitleText, modifier = Modifier.padding(top = 2.dp))
     }
 }
 
 @Composable
-private fun CategoryBudget(emoji: String, name: String, color: Color, spent: Double, limit: Double, started: Boolean, currency: CurrencyOption, modifier: Modifier, onClick: () -> Unit) {
+private fun CategoryBudget(emoji: String, name: String, color: Color, spent: Double, limit: Double, started: Boolean, currency: CurrencyOption, modifier: Modifier) {
     val colors = BaryaTheme.colors
     val left = limit - spent
-    DimeInsightsCard(modifier, onClick = onClick, padding = PaddingValues(14.dp)) {
+    DimeInsightsCard(modifier, padding = PaddingValues(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(emoji, style = appFont(17, FontWeight.Medium))
             Text(name, style = appFont(17, FontWeight.SemiBold), color = colors.primaryText, maxLines = 1)
         }
         Spacer(Modifier.height(12.dp))
-        RollingAmount(abs(left), currency, appFont(28, FontWeight.SemiBold), color = if (left < 0) colors.budgetRed else colors.primaryText)
+        DimeDualAmountText(DimeAnalytics.splitCurrency(left, currency), appFont(28, FontWeight.SemiBold), digitColor = colors.primaryText)
         Spacer(Modifier.height(2.dp))
-        Text("${if (left < 0) "over" else "left of"} ${DimeAnalytics.formatCurrency(limit, currency)}", style = appFont(15, FontWeight.Medium), color = colors.subtitleText, maxLines = 1)
+        Text("left of ${DimeAnalytics.formatCurrency(limit, currency)}", style = appFont(15, FontWeight.Medium), color = colors.subtitleText, maxLines = 1)
         Spacer(Modifier.height(12.dp))
         Meter(spent, limit, started, color)
     }

@@ -521,7 +521,6 @@ internal fun InsightsBarChart(
     emptyText: String,
     currency: CurrencyOption,
     /** The first launch's picture: there and gone in a moment, so its bars are up at once. */
-    quick: Boolean = false,
     onSelect: (ChartBucket) -> Unit
 ) {
     val colors = BaryaTheme.colors
@@ -555,8 +554,8 @@ internal fun InsightsBarChart(
                         val target = if (b.value > 0) max(8f, height * (b.value / maxV).toFloat()) else 0f
                         val grow = remember { Animatable(0f) }
                         LaunchedEffect(target) {
-                            if (!quick) delay(i * 18L)
-                            grow.animateTo(target, spring(dampingRatio = 0.85f, stiffness = if (quick) 700f else Spring.StiffnessLow))
+                            delay(i * 18L)
+                            grow.animateTo(target, spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessLow))
                         }
                         val track = colors.primaryText.copy(alpha = if (b.isFuture) trackAlpha / 2 else trackAlpha)
                         val fill = colors.primaryText.copy(alpha = if (highlightsCurrent && !b.isCurrent) 0.55f else 1f)

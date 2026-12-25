@@ -85,7 +85,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.dime.tracker.data.CoffeeStore
 import com.dime.tracker.data.SettingsStore
+import com.dime.tracker.model.CoffeeReminder
 import com.dime.tracker.model.DimeAnalytics
 import com.dime.tracker.model.LaunchShortcutAction
 import com.dime.tracker.model.PinHasher
@@ -95,6 +97,8 @@ import com.dime.tracker.ui.components.dimePressableScale
 import com.dime.tracker.ui.dime.tabBarBottomPadding
 import com.dime.tracker.ui.screens.AddTransactionSheet
 import com.dime.tracker.ui.screens.BudgetsScreen
+import com.dime.tracker.ui.screens.CoffeeAskDialog
+import com.dime.tracker.ui.screens.CoffeeQrDialog
 import com.dime.tracker.ui.screens.InsightsScreen
 import com.dime.tracker.ui.screens.LogScreen
 import com.dime.tracker.ui.screens.SettingsScreen
@@ -491,6 +495,27 @@ private fun BaryaAppScreen(
         onShortcutConsumed()
     }
 
+    // The coffee pop-up: at most once per launch, after any lock, and never when a widget or shortcut opened the app.
+    var coffee by rememberSaveable { mutableStateOf<CoffeeStep?>(null) }
+    var coffeeChecked by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(requiresLock) {
+        if (requiresLock || coffeeChecked) return@LaunchedEffect
+        val fromShortcut = pendingShortcut != null
+        val today = LocalDate.now().toEpochDay()
+        val state = withContext(Dispatchers.IO) { CoffeeStore.recordOpened(context, today) }
+        // Test builds keep the same timing, unless started from a computer with `--ez coffee true`.
+        val testing = BuildConfig.SAMPLE_DATA && (context as? android.app.Activity)?.intent?.getBooleanExtra("coffee", false) == true
+        if (!fromShortcut && (testing || CoffeeReminder.shouldAsk(state, today))) {
+            delay(1_200)
+            // Someone already doing something isn't interrupted; it can wait for another launch.
+            if (activeTab == BaryaTab.LOG && !showTransactionSheet) {
+                coffee = CoffeeStep.ASK
+                CoffeeStore.saveAsked(context, today)
+            }
+        }
+        coffeeChecked = true
+    }
+
     if (requiresLock) {
         PasscodeLockScreen(
             storedHash = uiState.settings.passcode,
@@ -660,6 +685,10 @@ private fun BaryaAppScreen(
                     backupLauncher.launch("barya-backup-${LocalDate.now()}.json")
                 },
                 lastBackupAt = lastBackupAt,
+                onBuyCoffee = {
+                    CoffeeStore.saveQrOpened(context, LocalDate.now().toEpochDay())
+                    coffee = CoffeeStep.QR
+                },
                 onExportSpreadsheet = {
                     onSuppressNextAutoLock()
                     spreadsheetLauncher.launch("barya-${LocalDate.now()}.csv")
@@ -714,7 +743,25 @@ private fun BaryaAppScreen(
             onCreateCategory = viewModel::addCategory
         )
     }
+
+    when (coffee) {
+        CoffeeStep.ASK -> CoffeeAskDialog(
+            onBuy = {
+                CoffeeStore.saveQrOpened(context, LocalDate.now().toEpochDay())
+                coffee = CoffeeStep.QR
+            },
+            onLater = { coffee = null },
+            onNever = {
+                CoffeeStore.turnOff(context)
+                coffee = null
+            }
+        )
+        CoffeeStep.QR -> CoffeeQrDialog(onDismiss = { coffee = null })
+        null -> Unit
+    }
 }
+
+private enum class CoffeeStep { ASK, QR }
 
 /** The tab bar as the theme preview draws it: on Log, and doing nothing. */
 @Composable

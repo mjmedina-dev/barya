@@ -46,10 +46,10 @@ Most finance apps either lock basic features behind a monthly subscription, bomb
 ## Download
 
 1. Go to the [**Latest Release**](https://github.com/mjmedina-dev/barya/releases/latest).
-2. Download `Barya-v25.21.11.12.apk` (~2.5 MB).
+2. Download `Barya-v25.21.11.13.apk` (~2.8 MB).
 3. Open the file on your Android phone (Android 8.0+) to install. If Android asks, allow your browser or file manager to install apps.
 
-**Updating from v25.21.11.11?** Install the new APK over the app you have. Your data stays.
+**Updating from v25.21.11.11 or v25.21.11.12?** Install the new APK over the app you have. Your data stays.
 
 **Updating from v25.21.11.10 or older?** Those versions were signed with a different key, so Android won't install the new one over them. In Barya, open **Settings → Back Up** and save the file somewhere outside the app, uninstall Barya, install the new version, then use **Settings → Restore From Backup**. Your theme, PIN and reminders are not in the backup, so set those again.
 
