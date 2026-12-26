@@ -33,6 +33,8 @@ enum class RepeatCycle(val label: String, val shortLabel: String) {
     NONE("Does not repeat", "None"),
     DAILY("Repeats Daily", "Daily"),
     WEEKLY("Repeats Weekly", "Weekly"),
+    /** Two days of the month, 15 days apart: the 15th and 30th. */
+    TWICE_MONTHLY("Repeats Twice a Month", "Twice a Month"),
     MONTHLY("Repeats Monthly", "Monthly"),
     YEARLY("Repeats Yearly", "Yearly")
 }
@@ -46,6 +48,8 @@ enum class TimePeriod(val label: String, val dimeSubtitle: String) {
 }
 
 enum class LogSummaryMode(val heading: String, val menuLabel: String) {
+    /** From the overall budget; without one, the Log shows the net total. */
+    LEFT_TODAY("Left to spend today", "Left to Spend Today"),
     TOTAL_SPENT("Spent", "Total Spent"),
     TOTAL_INCOME("Earned", "Total Income"),
     NET_TOTAL("Net total", "Net Total")
@@ -59,6 +63,8 @@ enum class NumberEntryMode(val label: String, val shortLabel: String) {
 enum class BudgetPeriod(val label: String) {
     DAILY("Daily"),
     WEEKLY("Weekly"),
+    /** From one payday to the next, for people paid on two days a month. */
+    TWICE_MONTHLY("Twice a Month"),
     MONTHLY("Monthly"),
     YEARLY("Yearly"),
     /** User-picked date range; repeats back-to-back with the same length once it ends. */
@@ -188,7 +194,9 @@ data class Transaction(
     val debtId: Long? = null,
     val debtPart: DebtPart? = null,
     /** Shared by a payment and its other side on the managed account it repays. */
-    val debtPair: Long? = null
+    val debtPair: Long? = null,
+    /** Recurring roots only: the day the rhythm counts from, when it isn't the entry's own. See [Series]. */
+    val repeatFromEpochDay: Long? = null
 ) {
     val localDate: LocalDate
         get() = LocalDate.ofEpochDay(dateEpochDay)
@@ -201,7 +209,7 @@ data class Budget(
     val limitAmount: Double,
     val period: BudgetPeriod = BudgetPeriod.MONTHLY,
     val cycleAnchor: BudgetCycleAnchor = BudgetCycleAnchor.STARTS_ON,
-    /** For [BudgetPeriod.WEEKLY]/[BudgetPeriod.MONTHLY]: anchor day. For CUSTOM: length in days. */
+    /** For [BudgetPeriod.WEEKLY]/[BudgetPeriod.MONTHLY]: anchor day. For TWICE_MONTHLY: its first day, 1..15. For CUSTOM: length in days. */
     val cycleDay: Int? = null,
     /** First day of the custom range; for WEEKLY/MONTHLY, the first cycle's start when it was set to begin later. */
     val customStartEpochDay: Long? = null,
@@ -229,6 +237,24 @@ enum class MoneySource(val label: String, val emoji: String) {
     SAVINGS("Savings", "🐷")
 }
 
+/**
+ * How a debt comes back. The newest debt of a series carries it and hands it on to the next one, so changing or deleting
+ * an earlier one leaves the series as it is. See [DebtLedger.withRepeat].
+ */
+@Immutable
+data class DebtRepeat(
+    val cycle: RepeatCycle,
+    /** What each new debt is for, whatever was changed on one of them or added to it. */
+    val amount: Double,
+    /** The day the rhythm counts from, and the due date that went with it. */
+    val fromEpochDay: Long,
+    val dueFromEpochDay: Long? = null,
+    /** How many steps from there the series has come. */
+    val count: Int = 0,
+    /** How many more are still to be added; null: no end. */
+    val left: Int? = null
+)
+
 @Immutable
 data class Debt(
     val id: Long = 0L,
@@ -245,7 +271,10 @@ data class Debt(
     /** When settled: what had been paid before the payment that settled it, so reopening goes back to it. */
     val paidBeforeSettle: Double? = null,
     /** The managed account this money was taken from: repayments go back into it. Null for any other debt. */
-    val managedAccountId: Long? = null
+    val managedAccountId: Long? = null,
+    val repeat: DebtRepeat? = null,
+    /** One of a repeating series. Often what is due (rent, a share of a bill) rather than money lent out. */
+    val inSeries: Boolean = false
 ) {
     val remainingAmount: Double
         get() = if (isSettled) 0.0 else (totalAmount - paidAmount).coerceAtLeast(0.0)
@@ -381,15 +410,21 @@ data class BudgetStatus(
     val cycleStart: LocalDate,
     val cycleEnd: LocalDate,
     val cycleRangeLabel: String,
-    /** Expenses dated after the reference date but inside this cycle (not counted as spent). */
+    /** What is still to come this cycle: entries dated ahead, repeating charges and loans. Not counted as spent. */
     val scheduled: Double = 0.0,
     /** Money lent out (OWED_TO_ME) during this cycle and not yet paid back, deducted from an overall budget. */
     val lentOut: Double = 0.0,
     /** Income received this cycle (excluding loan transfers), when it raises the budget; already included in [limit]. */
     val addedIncome: Double = 0.0,
     /** Its first cycle begins after the reference date, so nothing counts yet. */
-    val notStarted: Boolean = false
+    val notStarted: Boolean = false,
+    /** What today's share still holds after what was spent today. Below zero when today went over it. */
+    val leftToday: Double = 0.0
 )
+
+/** Something the user logs again and again, offered for one tap. [amount] is null when it differs every time. */
+@Immutable
+data class UsualEntry(val note: String, val amount: Double?, val categoryId: Long, val accountId: Long?)
 
 /**
  * Exact 24 category colors extracted directly from Dime's Assets.xcassets/CategoryColors.
@@ -779,7 +814,7 @@ object DimeAnalytics {
             LogSummaryMode.TOTAL_INCOME -> byDay.values.map { list ->
                 list.filter { it.type == TransactionType.INCOME }.sumOf { it.amount }
             }.filter { it > 0.0 }
-            LogSummaryMode.NET_TOTAL -> {
+            LogSummaryMode.NET_TOTAL, LogSummaryMode.LEFT_TODAY -> {
                 var running = 0.0
                 byDay.values.map { list ->
                     val delta = list.sumOf { if (it.type == TransactionType.INCOME) it.amount else -it.amount }
@@ -807,6 +842,13 @@ object DimeAnalytics {
 
     private fun clampedDayOfMonth(ym: YearMonth, desiredDay: Int): LocalDate =
         ym.atDay(desiredDay.coerceIn(1, ym.lengthOfMonth()))
+
+    /** The first of the two days of a twice-monthly rhythm that [dayOfMonth] is one of. */
+    private fun firstOfTwo(dayOfMonth: Int): Int = (if (dayOfMonth > 15) dayOfMonth - 15 else dayOfMonth).coerceIn(1, 15)
+
+    /** The two days of a twice-monthly rhythm by its first one: 15 as "15th & 30th". */
+    fun twiceMonthlyLabel(day: Int): String =
+        day.coerceIn(1, 15).let { "${formatOrdinalDay(it)} & ${formatOrdinalDay(it + 15)}" }
 
     fun formatCycleRange(start: LocalDate, end: LocalDate): String {
         return if (start.year == end.year && start.month == end.month) {
@@ -854,6 +896,18 @@ object DimeAnalytics {
                 } else {
                     val end = referenceDate.with(TemporalAdjusters.nextOrSame(dow))
                     end.minusDays(6) to end
+                }
+            }
+
+            BudgetPeriod.TWICE_MONTHLY -> {
+                val day = (cycleDay ?: 15).coerceIn(1, 15)
+                val month = YearMonth.from(referenceDate)
+                val first = month.atDay(day)
+                val second = clampedDayOfMonth(month, day + 15)
+                when {
+                    referenceDate.isBefore(first) -> clampedDayOfMonth(month.minusMonths(1), day + 15) to first.minusDays(1)
+                    referenceDate.isBefore(second) -> first to second.minusDays(1)
+                    else -> second to month.plusMonths(1).atDay(day).minusDays(1)
                 }
             }
 
@@ -907,27 +961,34 @@ object DimeAnalytics {
         val endEpoch = end.toEpochDay()
         val refEpoch = referenceDate.toEpochDay()
 
-        val inCycle = allTransactions
-            .asSequence()
-            .filter { it.type == TransactionType.EXPENSE }
-            .filter { it.dateEpochDay in startEpoch..endEpoch }
-            .filter { budget.sourceAccountId == null || it.accountId == budget.sourceAccountId }
+        fun counts(tx: Transaction): Boolean {
+            if (tx.type != TransactionType.EXPENSE) return false
+            if (budget.sourceAccountId != null && tx.accountId != budget.sourceAccountId) return false
             // Held money and hidden accounts are never the user's spending.
-            .filter { categoriesById[it.categoryId]?.systemKey != Category.SYSTEM_KEY_HELD }
-            .filter { it.accountId == null || it.accountId !in hiddenAccountIds || isBorrowedSpending(it, categoriesById) }
-            .filter { tx ->
-                if (budget.categoryId != null) {
-                    tx.categoryId == budget.categoryId
-                } else {
-                    // Loan transactions are accounted for via unsettled OWED_TO_ME debts below
-                    // so lending deducts from budget left and settling adds it back cleanly.
-                    categoriesById[tx.categoryId]?.systemKey != Category.SYSTEM_KEY_DEBT
-                }
+            val key = categoriesById[tx.categoryId]?.systemKey
+            if (key == Category.SYSTEM_KEY_HELD) return false
+            if (tx.accountId != null && tx.accountId in hiddenAccountIds && !isBorrowedSpending(tx, categoriesById)) return false
+            // Loan transactions are accounted for via unsettled OWED_TO_ME debts below
+            // so lending deducts from budget left and settling adds it back cleanly.
+            return if (budget.categoryId != null) tx.categoryId == budget.categoryId else key != Category.SYSTEM_KEY_DEBT
+        }
+        var txSpent = 0.0
+        var spentToday = 0.0
+        // Still to come: entries dated ahead, and the charges repeating ones will log by themselves.
+        var coming = 0.0
+        for (tx in allTransactions) {
+            val inCycle = tx.dateEpochDay in startEpoch..endEpoch
+            val repeats = tx.repeatCycle != RepeatCycle.NONE && tx.templateId == null && tx.dateEpochDay <= endEpoch
+            if ((!inCycle && !repeats) || !counts(tx)) continue
+            if (inCycle) {
+                if (tx.dateEpochDay <= refEpoch) txSpent += tx.amount else coming += tx.amount
+                if (tx.dateEpochDay == refEpoch) spentToday += tx.amount
             }
-            .toList()
-        // Future-dated (scheduled) expenses are reported separately, not as already spent.
-        val txSpent = inCycle.filter { it.dateEpochDay <= refEpoch }.sumOf { it.amount }
-        val scheduled = inCycle.filter { it.dateEpochDay > refEpoch }.sumOf { it.amount }
+            if (repeats) {
+                val after = maxOf(refEpoch, startEpoch - 1, tx.lastGeneratedEpochDay ?: Long.MIN_VALUE)
+                coming += recurringDatesBetween(tx, LocalDate.ofEpochDay(after), end).size * tx.amount
+            }
+        }
         // Money lent out during this cycle (up to today, like spending) counts as spent from the overall budget
         // until it's paid back. A loan from an earlier cycle counted in that cycle, so it doesn't lower every
         // cycle after it.
@@ -936,14 +997,20 @@ object DimeAnalytics {
             val lentFromIt = budget.sourceAccountId?.let { id ->
                 allTransactions.mapNotNullTo(HashSet()) { tx -> tx.debtId.takeIf { tx.debtPart == DebtPart.ORIGIN && tx.accountId == id } }
             }
-            allDebts
-                .filter { lentFromIt == null || it.id in lentFromIt }
-                .filter {
-                    it.direction == DebtDirection.OWED_TO_ME && !it.isSettled && it.remainingAmount > 0.005 &&
-                        it.createdEpochDay in startEpoch..minOf(endEpoch, refEpoch)
-                }
-                .sumOf { it.remainingAmount }
+            // One of a repeating series may be what is due rather than money lent: it counts when it was logged leaving.
+            val logged by lazy { allTransactions.mapNotNullTo(HashSet()) { tx -> tx.debtId.takeIf { tx.debtPart == DebtPart.ORIGIN } } }
+            val lent = allDebts
+                .filter { it.direction == DebtDirection.OWED_TO_ME && (lentFromIt == null || it.id in lentFromIt) && (!it.inSeries || it.id in logged) }
+            lent.forEach { debt ->
+                coming += DebtLedger.repeatDays(debt, after = maxOf(refEpoch, startEpoch - 1), until = endEpoch).size * (debt.repeat?.amount ?: 0.0)
+            }
+            val unpaid = lent.filter {
+                !it.isSettled && it.remainingAmount > 0.005 && it.createdEpochDay in startEpoch..minOf(endEpoch, refEpoch)
+            }
+            spentToday += unpaid.filter { it.createdEpochDay == refEpoch }.sumOf { it.remainingAmount }
+            unpaid.sumOf { it.remainingAmount }
         } else 0.0
+        val scheduled = roundToCents(coming)
         val spent = txSpent + lentOut
 
         // When the user wants it to, income received this cycle tops up the overall budget. Loan transfers are
@@ -965,7 +1032,10 @@ object DimeAnalytics {
         val elapsedDays = if (notStarted) 0 else (referenceDate.toEpochDay() - startEpoch + 1).toInt().coerceIn(1, totalDaysInPeriod)
         val elapsedRatio = (elapsedDays.toFloat() / totalDaysInPeriod.toFloat()).coerceIn(0f, 1f)
         val daysLeft = max(1, ChronoUnit.DAYS.between(if (notStarted) start else referenceDate, end).toInt() + 1)
-        val dailySafe = if (remaining > 0) remaining / daysLeft else 0.0
+        // What's still to come is set aside first, so a day's share is never money a bill will need.
+        val dailySafe = (remaining - scheduled).coerceAtLeast(0.0) / daysLeft
+        // Today's share as it stood this morning, less what today took.
+        val leftToday = roundToCents((remaining - scheduled + spentToday).coerceAtLeast(0.0) / daysLeft - spentToday)
         val ratio = if (effectiveLimit > 0) (spent / effectiveLimit).toFloat() else 0f
 
         return BudgetStatus(
@@ -985,7 +1055,8 @@ object DimeAnalytics {
             scheduled = scheduled,
             lentOut = lentOut,
             addedIncome = addedIncome,
-            notStarted = notStarted
+            notStarted = notStarted,
+            leftToday = leftToday
         )
     }
 
@@ -1072,6 +1143,11 @@ object DimeAnalytics {
         RepeatCycle.NONE -> if (n == 0L) start else null
         RepeatCycle.DAILY -> start.plusDays(n)
         RepeatCycle.WEEKLY -> start.plusWeeks(n)
+        RepeatCycle.TWICE_MONTHLY -> if (n == 0L) start else {
+            val first = firstOfTwo(start.dayOfMonth)
+            val half = n + if (start.dayOfMonth > 15) 1 else 0
+            clampedDayOfMonth(YearMonth.from(start).plusMonths(Math.floorDiv(half, 2L)), if (Math.floorMod(half, 2L) == 1L) first + 15 else first)
+        }
         RepeatCycle.MONTHLY -> start.plusMonths(n)
         RepeatCycle.YEARLY -> start.plusYears(n)
     }
@@ -1083,6 +1159,7 @@ object DimeAnalytics {
         var n = when (cycle) {
             RepeatCycle.DAILY -> ChronoUnit.DAYS.between(start, after)
             RepeatCycle.WEEKLY -> ChronoUnit.WEEKS.between(start, after)
+            RepeatCycle.TWICE_MONTHLY -> ChronoUnit.MONTHS.between(YearMonth.from(start), YearMonth.from(after)) * 2
             RepeatCycle.MONTHLY -> ChronoUnit.MONTHS.between(YearMonth.from(start), YearMonth.from(after))
             RepeatCycle.YEARLY -> (after.year - start.year).toLong()
             RepeatCycle.NONE -> 0L
@@ -1093,17 +1170,21 @@ object DimeAnalytics {
         return n
     }
 
-    /** Occurrence dates of [root] in (afterExclusive, untilInclusive]. */
+    /** The day a repeating entry's rhythm counts from. */
+    private fun rhythmStart(root: Transaction): LocalDate = LocalDate.ofEpochDay(root.repeatFromEpochDay ?: root.dateEpochDay)
+
+    /** Occurrence dates of [root] in (afterExclusive, untilInclusive], after its own day, which is its first charge. */
     fun recurringDatesBetween(
         root: Transaction,
         afterExclusive: LocalDate,
         untilInclusive: LocalDate,
         maxCount: Int = 5_000
     ): List<LocalDate> {
-        var n = firstOccurrenceIndexAfter(root.localDate, root.repeatCycle, afterExclusive) ?: return emptyList()
+        val start = rhythmStart(root)
+        var n = firstOccurrenceIndexAfter(start, root.repeatCycle, maxOf(afterExclusive, root.localDate)) ?: return emptyList()
         val out = mutableListOf<LocalDate>()
         while (out.size < maxCount) {
-            val date = nthOccurrence(root.localDate, root.repeatCycle, n) ?: break
+            val date = nthOccurrence(start, root.repeatCycle, n) ?: break
             if (date.isAfter(untilInclusive)) break
             out.add(date)
             n++
@@ -1227,8 +1308,9 @@ object DimeAnalytics {
 
     /** Next occurrence of [root] strictly after [after], or null for non-recurring rows. */
     fun nextRecurringDate(root: Transaction, after: LocalDate): LocalDate? {
-        val n = firstOccurrenceIndexAfter(root.localDate, root.repeatCycle, after) ?: return null
-        return nthOccurrence(root.localDate, root.repeatCycle, n)
+        val start = rhythmStart(root)
+        val n = firstOccurrenceIndexAfter(start, root.repeatCycle, maxOf(after, root.localDate)) ?: return null
+        return nthOccurrence(start, root.repeatCycle, n)
     }
 
     fun buildUpcomingPreviewList(
@@ -1251,6 +1333,73 @@ object DimeAnalytics {
             .distinctBy { (it.templateId ?: it.id) to it.dateEpochDay }
             .sortedBy { it.dateEpochDay }
     }
+
+    /** How much an entry says about what the user will log next: less with every fortnight that passes. */
+    private fun recency(tx: Transaction, today: Long): Double = 1.0 / (1.0 + (today - tx.dateEpochDay).coerceAtLeast(0L) / 14.0)
+
+    /** Typed in by the user as an everyday entry: not repeated by the app, part of a debt, or on a managed or hidden account. */
+    private fun isTyped(tx: Transaction): Boolean = tx.templateId == null && tx.repeatCycle == RepeatCycle.NONE &&
+        tx.debtId == null && tx.debtPart == null && (tx.accountId == null || tx.accountId !in hiddenAccountIds)
+
+    /**
+     * What the user logs again and again (jeep fare, lunch), likeliest first: what was logged at least twice in three
+     * months, the more often, the more lately and the nearer this hour the better.
+     */
+    fun usualEntries(
+        transactions: List<Transaction>, categoriesById: Map<Long, Category>, type: TransactionType,
+        nowMillis: Long = System.currentTimeMillis(), limit: Int = 4
+    ): List<UsualEntry> {
+        val zone = ZoneId.systemDefault()
+        val now = Instant.ofEpochMilli(nowMillis).atZone(zone)
+        val today = now.toLocalDate().toEpochDay()
+        val groups = LinkedHashMap<Pair<String, Long>, MutableList<Transaction>>()
+        for (tx in transactions) {
+            if (tx.type != type || tx.dateEpochDay !in today - 90..today || !isTyped(tx)) continue
+            if (categoriesById[tx.categoryId]?.let { it.systemKey == null } != true) continue
+            groups.getOrPut(tx.note.trim().lowercase(Locale.ROOT) to tx.categoryId) { mutableListOf() }.add(tx)
+        }
+        val newestFirst = compareByDescending<Transaction> { it.dateEpochDay }.thenByDescending { it.createdAtMillis }
+        return groups.values.filter { it.size >= 2 }.mapNotNull { group ->
+            val list = group.sortedWith(newestFirst)
+            // The amount goes in too when it's nearly always the same.
+            val recent = list.take(6)
+            val common = recent.groupingBy { roundToCents(it.amount) }.eachCount().maxByOrNull { it.value }
+            val amount = common?.takeIf { it.value >= 2 && it.value * 2 >= recent.size }?.key
+            val note = list.first().note.trim()
+            // Only a category to pick: no quicker than picking it.
+            if (note.isEmpty() && amount == null) return@mapNotNull null
+            val score = list.sumOf { tx ->
+                val hour = Instant.ofEpochMilli(tx.createdAtMillis).atZone(zone).hour
+                val apart = abs(hour - now.hour).let { min(it, 24 - it) }
+                recency(tx, today) * (1.0 + (6 - min(apart, 6)) / 4.0)
+            }
+            score to UsualEntry(note, amount, list.first().categoryId, list.first().accountId)
+        }.sortedByDescending { it.first }.take(limit).map { it.second }
+    }
+
+    /** The category used most lately for [type], to start a new entry on; null when nothing was logged in two months. */
+    fun usualCategoryId(transactions: List<Transaction>, categories: List<Category>, type: TransactionType, today: LocalDate): Long? {
+        val day = today.toEpochDay()
+        val own = categories.filter { it.type == type && it.systemKey == null }.mapTo(HashSet()) { it.id }
+        val scores = HashMap<Long, Double>()
+        for (tx in transactions) {
+            if (tx.categoryId !in own || tx.dateEpochDay !in day - 60..day || !isTyped(tx)) continue
+            scores[tx.categoryId] = (scores[tx.categoryId] ?: 0.0) + recency(tx, day)
+        }
+        return scores.maxByOrNull { it.value }?.key
+    }
+
+    /** The category of the latest entry with exactly this note. */
+    fun categoryForNote(note: String, transactions: List<Transaction>, type: TransactionType): Long? {
+        val wanted = note.trim()
+        if (wanted.isEmpty()) return null
+        return transactions.filter { it.type == type && it.debtPart == null && it.note.trim().equals(wanted, ignoreCase = true) }
+            .maxWithOrNull(compareBy({ it.dateEpochDay }, { it.createdAtMillis }))?.categoryId
+    }
+
+    /** Whether an entry can be logged again as it is. Loans, payments and managed money each have their own place for that. */
+    fun canLogAgain(tx: Transaction, categoriesById: Map<Long, Category>): Boolean =
+        tx.debtId == null && tx.debtPart == null && categoriesById[tx.categoryId]?.let { it.systemKey == null } == true
 
     fun evaluateCalculatorExpression(expr: String): Double? {
         val cleaned = expr
@@ -1308,20 +1457,24 @@ object DimeAnalytics {
         return if (acc.isFinite() && acc >= 0.0) acc else null
     }
 
+    /** With [accounts], a last column names each entry's account. */
     fun exportToCsv(
         transactions: List<Transaction>,
         categoriesById: Map<Long, Category>,
-        currencyCode: String
+        currencyCode: String,
+        accounts: List<Account> = emptyList()
     ): String {
+        val accountsById = accounts.associateBy { it.id }
         val sb = StringBuilder()
-        sb.appendLine(CSV_HEADER)
+        sb.appendLine(if (accounts.isEmpty()) CSV_HEADER else "$CSV_HEADER,Account")
         transactions
             .sortedWith(compareByDescending<Transaction> { it.dateEpochDay }.thenByDescending { it.createdAtMillis })
             .forEach { tx ->
                 val catName = categoriesById[tx.categoryId]?.name ?: "Other"
                 val repeatText = if (tx.templateId != null) "Auto-Generated" else tx.repeatCycle.shortLabel
                 sb.appendLine(
-                    "${tx.localDate},${tx.type.label},${csvCell(catName)},${"%.2f".format(Locale.US, tx.amount)},$currencyCode,${csvCell(tx.note)},$repeatText"
+                    "${tx.localDate},${tx.type.label},${csvCell(catName)},${"%.2f".format(Locale.US, tx.amount)},$currencyCode,${csvCell(tx.note)},$repeatText" +
+                        if (accounts.isEmpty()) "" else ",${csvCell(accountsById[tx.accountId]?.name.orEmpty())}"
                 )
             }
         return sb.toString()

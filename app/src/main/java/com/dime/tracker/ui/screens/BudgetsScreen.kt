@@ -75,9 +75,13 @@ import com.dime.tracker.model.Category
 import com.dime.tracker.model.CurrencyOption
 import com.dime.tracker.model.Debt
 import com.dime.tracker.model.DebtDirection
+import com.dime.tracker.model.DebtLedger
 import com.dime.tracker.model.DebtSummary
 import com.dime.tracker.model.DimeAnalytics
 import com.dime.tracker.model.DimeColorPalette
+import com.dime.tracker.model.RepeatCycle
+import com.dime.tracker.model.SeriesScope
+import com.dime.tracker.model.Transaction
 import com.dime.tracker.model.TransactionType
 import com.dime.tracker.ui.components.CategoryEmojiTile
 import com.dime.tracker.ui.components.DimeBudgetMeter
@@ -119,6 +123,12 @@ private enum class DebtFilter(val label: String) {
 }
 
 private val DEBT_SHORT_DATE_FMT = DateTimeFormatter.ofPattern("d MMM", Locale.US)
+private val DEBT_FULL_DATE_FMT = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US)
+
+/** [day] with its year only when it's a year or more away from [today]: "5 Feb" could then be more than one day. */
+private fun shortDate(day: LocalDate, today: LocalDate): String =
+    day.format(if (abs(ChronoUnit.DAYS.between(today, day)) < 365) DEBT_SHORT_DATE_FMT else DEBT_FULL_DATE_FMT)
+
 @Composable
 fun BudgetsScreen(
     overallBudgetStatus: BudgetStatus?,
@@ -129,7 +139,8 @@ fun BudgetsScreen(
     settings: AppSettings,
     onSaveBudget: (Budget) -> Unit,
     onDeleteBudget: (Long) -> Unit,
-    onSaveDebt: (Debt, Boolean, Long?, Boolean) -> Unit,
+    /** The last value: whether the debts still to come in its series change with it. */
+    onSaveDebt: (Debt, Boolean, Long?, Boolean, SeriesScope) -> Unit,
     onRecordDebtPayment: (Debt, Double, Boolean, Long?, Boolean) -> Unit,
     onReopenDebt: (Debt) -> Unit,
     onDeleteDebt: (Long, Boolean) -> Unit,
@@ -144,8 +155,14 @@ fun BudgetsScreen(
     onSaveAccount: (com.dime.tracker.data.Account) -> Unit = {},
     onDeleteAccount: (Long) -> Unit = {},
     transfers: List<com.dime.tracker.data.Transfer> = emptyList(),
-    onMoveMoney: (fromAccountId: Long, toAccountId: Long, amount: Double) -> Unit = { _, _, _ -> },
+    onMoveMoney: (fromAccountId: Long, toAccountId: Long, amount: Double, date: LocalDate) -> Unit = { _, _, _, _ -> },
     onUndoTransfer: (com.dime.tracker.data.Transfer) -> Unit = {},
+    /** Every entry, for the accounts' own pages. */
+    transactions: List<Transaction> = emptyList(),
+    categoriesById: Map<Long, Category> = emptyMap(),
+    onEditTransaction: (Transaction) -> Unit = {},
+    /** An account's real balance, and whether the difference is logged as an entry. */
+    onMatchBalance: (com.dime.tracker.data.Account, Double, Boolean) -> Unit = { _, _, _ -> },
     openNewBudgetSignal: Int = 0,
     onConsumeNewBudgetSignal: () -> Unit = {},
     onCreateCategory: (Category, (Long) -> Unit) -> Unit = { _, _ -> },
@@ -165,7 +182,14 @@ fun BudgetsScreen(
     LocalLastAccountId provides lastUsedAccountId?.takeIf { id -> accounts.any { it.id == id } }
 ) {
     var activeSection by rememberSaveable { mutableStateOf(PlanSection.BUDGETS) }
-    var debtFilter by rememberSaveable { mutableStateOf(DebtFilter.OWED_TO_ME) }
+    var pickedDebtFilter by rememberSaveable { mutableStateOf<DebtFilter?>(null) }
+    // Until one is picked, Debts opens on the side with open debts, They Owe Me first. Settling the last one there
+    // doesn't work it out again, or the list would switch sides.
+    val openingDebtFilter = remember(activeSection, debts.size, pickedDebtFilter) {
+        fun hasOpen(side: DebtDirection) = debts.any { it.direction == side && !it.isSettled && it.remainingAmount > 0.005 }
+        if (hasOpen(DebtDirection.I_OWE) && !hasOpen(DebtDirection.OWED_TO_ME)) DebtFilter.I_OWE else DebtFilter.OWED_TO_ME
+    }
+    val debtFilter = pickedDebtFilter ?: openingDebtFilter
     var newGoalSignal by remember { mutableIntStateOf(0) }
     var showAccounts by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<com.dime.tracker.data.Account?>(null) }
@@ -320,7 +344,8 @@ fun BudgetsScreen(
                 onSave = onSaveGoal,
                 onDelete = onDeleteGoal,
                 accounts = accounts,
-                onMoveMoney = onMoveGoalMoney
+                onMoveMoney = onMoveGoalMoney,
+                today = today
             )
         } else if (shownSection == PlanSection.BUDGETS) {
             BudgetsContent(
@@ -345,7 +370,7 @@ fun BudgetsScreen(
                 filteredDebts = filteredDebts,
                 debtSummary = debtSummary,
                 selectedFilter = debtFilter,
-                onSelectFilter = { debtFilter = it },
+                onSelectFilter = { pickedDebtFilter = it },
                 settings = settings,
                 todayEpoch = todayEpoch,
                 navBottom = navBottom,
@@ -367,18 +392,26 @@ fun BudgetsScreen(
     fun owedTo(accountId: Long): Double =
         debts.filter { it.managedAccountId == accountId && it.direction == DebtDirection.I_OWE }.sumOf { it.remainingAmount }
 
+    val savedInGoals = remember(goals) { goals.sumOf { it.savedAmount } }
     if (showAccounts) {
         AccountsSheet(
             accounts = accounts,
             transfers = transfers,
             settings = settings,
-            savedInGoals = goals.sumOf { it.savedAmount },
+            savedInGoals = savedInGoals,
             netDebtPosition = debtSummary.netPosition,
             onDismiss = { showAccounts = false },
             onEdit = { editingAccount = it },
             onMoveMoney = { movingMoney = true },
             onUndoTransfer = onUndoTransfer,
-            onToggleIncluded = { onSaveAccount(it.copy(included = !it.included)) }
+            onToggleIncluded = { onSaveAccount(it.copy(included = !it.included)) },
+            transactions = transactions,
+            categoriesById = categoriesById,
+            goals = goals,
+            goalMoves = goalMoves,
+            today = today,
+            onEditTransaction = onEditTransaction,
+            onMatchBalance = onMatchBalance
         )
     }
 
@@ -389,9 +422,11 @@ fun BudgetsScreen(
             currency.symbol,
             money = { DimeAnalytics.formatCurrency(it, currency) },
             onDismiss = { movingMoney = false },
-            owedTo = ::owedTo
-        ) { from, to, amount, asDebt ->
-            if (asDebt) onBorrowFromAccount(from, amount, to.id, "") else onMoveMoney(from.id, to.id, amount)
+            owedTo = ::owedTo,
+            startWeekOnMonday = settings.startWeekOnMonday
+        ) { from, to, amount, asDebt, date ->
+            // A debt is recorded on the day it's made, so money borrowed keeps today's date.
+            if (asDebt) onBorrowFromAccount(from, amount, to.id, "") else onMoveMoney(from.id, to.id, amount, date)
             movingMoney = false
             // Back to the page, where the confirmation and its Undo show.
             showAccounts = false
@@ -399,10 +434,11 @@ fun BudgetsScreen(
     }
 
     editingAccount?.let { account ->
+        val customTypes = remember(accounts) { accounts.map { it.type }.filter { it.source == null } }
         AccountEditor(
             initial = account,
             currencySymbol = currency.symbol,
-            customTypes = accounts.map { it.type }.filter { it.source == null },
+            customTypes = customTypes,
             onDismiss = { editingAccount = null },
             budgetsOnIt = allBudgets.count { it.sourceAccountId == account.id && account.id != 0L },
             owedToIt = owedTo(account.id),
@@ -439,15 +475,18 @@ fun BudgetsScreen(
             initial = editingDebt!!,
             existingPeople = existingPeople,
             currencySymbol = currency.symbol,
+            today = today,
+            startWeekOnMonday = settings.startWeekOnMonday,
             onDismiss = { showDebtEditor = false },
             origin = origin,
-            onSave = { updated, alsoLog, accountId, managedSide, newOrigin, deducted ->
+            onSave = { updated, alsoLog, accountId, managedSide, newOrigin, deducted, scope ->
                 val before = editingDebt!!
-                onSaveDebt(updated, alsoLog, accountId, managedSide)
+                onSaveDebt(updated, alsoLog, accountId, managedSide, scope)
                 // What left a managed account follows the amount owed to it.
                 val resized = updated.managedAccountId != null && origin?.spent != true && updated.totalAmount != before.totalAmount
                 if (updated.id != 0L && (newOrigin != origin?.accountId || deducted != (origin?.transferFrom != null) || resized)) {
-                    onSetDebtAccount(updated, newOrigin, deducted)
+                    // As just saved, with what it hands on to the later ones.
+                    onSetDebtAccount(DebtLedger.withLater(before, updated, scope), newOrigin, deducted)
                 }
                 showDebtEditor = false
             },
@@ -623,14 +662,21 @@ private fun BudgetsContent(
                         overallBudgetStatus.limit,
                         currency
                     )
+                    @Composable
+                    fun Line(text: String, color: Color = BaryaTheme.colors.subtitleText) =
+                        Text(text, style = appFont(15, FontWeight.Medium), color = color, modifier = Modifier.padding(top = 2.dp))
                     Text("$spentStr spent of $limitStr", style = appFont(15, FontWeight.Medium), color = BaryaTheme.colors.subtitleText)
                     // On the last day, what's left is the day's.
-                    if (!overallBudgetStatus.isOverBudget && overallBudgetStatus.daysRemainingInPeriod > 1) Text(
-                        "$safeStr a day for ${overallBudgetStatus.daysRemainingInPeriod} days",
-                        style = appFont(15, FontWeight.Medium),
-                        color = BaryaTheme.colors.subtitleText,
-                        modifier = Modifier.padding(top = 2.dp)
-                    )
+                    if (!overallBudgetStatus.isOverBudget && overallBudgetStatus.daysRemainingInPeriod > 1) {
+                        Line("$safeStr a day for ${overallBudgetStatus.daysRemainingInPeriod} days")
+                    }
+                    val lent = overallBudgetStatus.lentOut
+                    if (overallBudgetStatus.isRunning && lent > 0.005) Line("Includes ${DimeAnalytics.formatCurrency(lent, currency)} lent and not yet paid back")
+                    if (overallBudgetStatus.hasMoreToCome) {
+                        val short = overallBudgetStatus.scheduled - overallBudgetStatus.remaining
+                        if (short > 0.005) Line("${DimeAnalytics.formatCurrency(short, currency)} short for what's still to come", BaryaTheme.colors.alertRed)
+                        else Line("${DimeAnalytics.formatCurrency(overallBudgetStatus.scheduled, currency)} set aside for what's still to come")
+                    }
                 }
             }
         }
@@ -650,6 +696,8 @@ private fun BudgetsContent(
                         status = status,
                         settings = settings,
                         onClick = { onEditBudget(status.budget) },
+                        // Two tiles side by side stay the same height.
+                        toComeLine = pair.any { it.hasMoreToCome },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -667,7 +715,8 @@ private fun DebtsContent(
     filteredDebts: List<Debt>,
     debtSummary: DebtSummary,
     selectedFilter: DebtFilter,
-    onSelectFilter: (DebtFilter) -> Unit,
+    /** Null goes back to the side Debts opens on. */
+    onSelectFilter: (DebtFilter?) -> Unit,
     settings: AppSettings,
     todayEpoch: Long,
     navBottom: androidx.compose.ui.unit.Dp,
@@ -823,7 +872,7 @@ private fun DebtsContent(
                     color = BaryaTheme.colors.primaryText,
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
-                        .clickable(role = Role.Button) { onSelectFilter(if (showsSettled) DebtFilter.OWED_TO_ME else DebtFilter.SETTLED) }
+                        .clickable(role = Role.Button) { onSelectFilter(if (showsSettled) null else DebtFilter.SETTLED) }
                         .padding(horizontal = 8.dp, vertical = 12.dp)
                 )
             }
@@ -891,9 +940,12 @@ private fun DebtItemCard(
     val accentColor = if (isOwedToMe) BaryaTheme.colors.incomeGreen else BaryaTheme.colors.alertRed
     val overdue = debt.isOverdue(todayEpoch)
 
-    val dueText = remember(debt.dueEpochDay, debt.isSettled, todayEpoch) {
-        val due = debt.dueEpochDay ?: return@remember null
-        val formatted = LocalDate.ofEpochDay(due).format(DEBT_SHORT_DATE_FMT)
+    val today = remember(todayEpoch) { LocalDate.ofEpochDay(todayEpoch) }
+
+    // The debts of a series are alike but for their day, so every card shows one: when it's due, or else recorded.
+    val dateText = remember(debt.dueEpochDay, debt.createdEpochDay, debt.isSettled, todayEpoch) {
+        val due = debt.dueEpochDay ?: return@remember "From ${shortDate(LocalDate.ofEpochDay(debt.createdEpochDay), today)}"
+        val formatted = shortDate(LocalDate.ofEpochDay(due), today)
         when {
             debt.isSettled -> "Due $formatted"
             due < todayEpoch -> "Overdue · $formatted"
@@ -901,6 +953,7 @@ private fun DebtItemCard(
             else -> "Due $formatted"
         }
     }
+    val nextRepeat = remember(debt) { DebtLedger.nextRepeat(debt) }
 
     DimeInsightsCard(
         onClick = onClick,
@@ -945,20 +998,15 @@ private fun DebtItemCard(
                     }
                 }
 
-                val subtitleParts = buildList {
-                    if (debt.note.isNotBlank()) add(debt.note)
-                    if (dueText != null) add(dueText)
-                }
-                if (subtitleParts.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = subtitleParts.joinToString(" · "),
-                        style = appFont(15, FontWeight.Medium),
-                        color = if (overdue) BaryaTheme.colors.alertRed else BaryaTheme.colors.subtitleText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    // The day first, so a long note never hides it.
+                    text = if (debt.note.isBlank()) dateText else "$dateText · ${debt.note}",
+                    style = appFont(15, FontWeight.Medium),
+                    color = if (overdue) BaryaTheme.colors.alertRed else BaryaTheme.colors.subtitleText,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             Spacer(modifier = Modifier.width(12.dp))
@@ -988,6 +1036,22 @@ private fun DebtItemCard(
                     )
                 }
             }
+        }
+
+        // On a settled one too: it still brings the next.
+        if (nextRepeat != null) Row(
+            modifier = Modifier.padding(top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(painterResource(R.drawable.ic_sf_repeat), "Repeats", tint = BaryaTheme.colors.subtitleText, modifier = Modifier.size(14.dp))
+            Text(
+                text = "${debt.repeat?.cycle?.shortLabel.orEmpty()} · next ${shortDate(nextRepeat, today)}",
+                style = appFont(15, FontWeight.Medium),
+                color = BaryaTheme.colors.subtitleText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -1042,11 +1106,13 @@ private fun DebtEditorDialog(
     initial: Debt,
     existingPeople: List<String>,
     currencySymbol: String,
+    today: LocalDate,
+    startWeekOnMonday: Boolean,
     onDismiss: () -> Unit,
     /** Where an existing debt's money came from or went into, as recorded. */
     origin: com.dime.tracker.DebtOrigin? = null,
-    /** The debt, whether to log its money, on which account, and whether a managed account's side still moves; then where an existing debt's money went and whether it left the managed account. */
-    onSave: (Debt, Boolean, Long?, Boolean, Long?, Boolean) -> Unit,
+    /** The debt, whether to log its money, on which account, and whether a managed account's side still moves; then where an existing debt's money went and whether it left the managed account; last, whether later debts of its series change too. */
+    onSave: (Debt, Boolean, Long?, Boolean, Long?, Boolean, SeriesScope) -> Unit,
     onDelete: ((Boolean) -> Unit)?
 ) {
     val colors = BaryaTheme.colors
@@ -1087,6 +1153,10 @@ private fun DebtEditorDialog(
     }
     var showDueDatePicker by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var repeatCycle by remember(initial) { mutableStateOf(initial.repeat?.cycle ?: RepeatCycle.NONE) }
+    // This debt and those still to come; empty: no end.
+    var howManyText by remember(initial) { mutableStateOf(DebtLedger.howMany(initial)?.toString().orEmpty()) }
+    var askScope by remember { mutableStateOf(false) }
 
     // A new debt can be to a managed account: picked, or typed by its name. An existing one keeps its link.
     val lenders = if (isNew && direction == DebtDirection.I_OWE) debtAccounts.filter { it.isHeld } else emptyList()
@@ -1106,6 +1176,47 @@ private fun DebtEditorDialog(
         parsedTotal > selectedAccount.balance + 0.005
     val canSave = (picked != null || personName.trim().isNotEmpty()) && parsedTotal > 0.0
     fun amountText(amount: Double) = currencySymbol + DimeAnalytics.groupThousands(DimeAnalytics.amountInputText(amount))
+
+    // A debt that began with an expense comes back through that entry, which has its own rhythm.
+    val canRepeat = origin?.spent != true || initial.repeat != null
+    val isNowSettled = !isNew && (parsedTotal - parsedPaid) <= 0.005
+    val edited = initial.copy(
+        personName = picked?.name ?: personName.trim(),
+        managedAccountId = if (isNew) managed?.id else initial.managedAccountId,
+        note = note.trim(),
+        emoji = emoji,
+        colorHex = colorHex,
+        totalAmount = parsedTotal,
+        paidAmount = if (isNew) 0.0 else if (isNowSettled) parsedTotal else parsedPaid,
+        direction = direction,
+        dueEpochDay = dueEpochDay,
+        isSettled = isNowSettled,
+        // Settled here: reopening goes back to what was paid before this edit settled it.
+        paidBeforeSettle = when {
+            !isNowSettled -> null
+            initial.isSettled -> initial.paidBeforeSettle
+            else -> initial.paidAmount
+        }
+    )
+    val saved = if (canRepeat) DebtLedger.withRepeat(edited, repeatCycle, howManyText.toIntOrNull(), today) else edited
+    // How this debt's money is recorded is how that of the next ones will be.
+    val recordedOn = debtAccounts.firstOrNull { it.id == if (isNew) accountId else originAccount }
+    val recordedAgain = when {
+        origin?.spent == true -> null
+        recordedOn != null -> "recorded on ${recordedOn.name}"
+        managed != null && (if (isNew) managedSide else originDeducted) -> "deducted from ${managed.name}"
+        alsoLogTransaction || (origin != null && originAccount == null && origin.transferFrom == null) -> "logged in Transactions"
+        else -> null
+    }
+    fun save(scope: SeriesScope) = onSave(
+        saved,
+        alsoLogTransaction || (isNew && accountId != null) || (!isNew && kotlin.math.abs(paidDelta) > 0.005 && accountId != null),
+        accountId,
+        managed != null && selectedAccount == null && managedSide,
+        originAccount,
+        originAccount != null && origin?.transferFrom != null || originAccount == null && originDeducted,
+        scope
+    )
 
     DimeAlertDialog(
         onDismissRequest = onDismiss,
@@ -1161,7 +1272,8 @@ private fun DebtEditorDialog(
                 }
 
                 // An existing debt: where its money came from (lent) or went into (borrowed) can still be changed.
-                if (!isNew && debtAccounts.isNotEmpty()) {
+                // Not once more was added to it: each of those entries has its own.
+                if (!isNew && debtAccounts.isNotEmpty() && origin?.several != true) {
                     com.dime.tracker.ui.dime.FormCard {
                         DebtAccountPicker(
                             when {
@@ -1213,6 +1325,22 @@ private fun DebtEditorDialog(
                     }
                     com.dime.tracker.ui.dime.DateRow("Due Date", dueEpochDay?.let(LocalDate::ofEpochDay), onClick = { showDueDatePicker = true }, onClear = { dueEpochDay = null })
                     com.dime.tracker.ui.dime.FormDivider()
+                    if (canRepeat) {
+                        fun name(cycle: RepeatCycle) = if (cycle == RepeatCycle.NONE) "Never" else cycle.shortLabel
+                        com.dime.tracker.ui.dime.DropdownRow("Repeats", name(repeatCycle), above = true) { close ->
+                            RepeatCycle.entries.forEach { cycle ->
+                                com.dime.tracker.ui.dime.GlassPopoverRow(name(cycle), selected = cycle == repeatCycle, onClick = { close(); repeatCycle = cycle })
+                            }
+                        }
+                        com.dime.tracker.ui.dime.FormDivider()
+                        if (repeatCycle != RepeatCycle.NONE) {
+                            com.dime.tracker.ui.dime.TextRow(
+                                "How Many", howManyText, { howManyText = it.filter(Char::isDigit).trimStart('0').take(3) }, "No end",
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = androidx.compose.ui.text.input.ImeAction.Done)
+                            )
+                            com.dime.tracker.ui.dime.FormDivider()
+                        }
+                    }
                     com.dime.tracker.ui.dime.EmojiRow(emoji, DimeColorPalette.debtEmojis) { emoji = it }
                 }
                 if (isNew && managed != null) com.dime.tracker.ui.dime.FormNote(
@@ -1231,6 +1359,14 @@ private fun DebtEditorDialog(
                         error = true
                     )
                 }
+                if (repeatCycle != RepeatCycle.NONE || initial.repeat != null) com.dime.tracker.ui.dime.FormNote(
+                    when {
+                        repeatCycle == RepeatCycle.NONE -> "No more will be added. The debts already recorded are kept."
+                        saved.repeat == null -> "No more will be added after this one."
+                        else -> repeatNote(DebtLedger.withLater(initial, saved, SeriesScope.LATER), today, ::amountText) +
+                            if (recordedAgain != null) " Each one is also $recordedAgain." else ""
+                    }
+                )
 
                 if (isNew && debtAccounts.isEmpty()) {
                     Surface(
@@ -1281,34 +1417,7 @@ private fun DebtEditorDialog(
         confirmButton = {
             DimeTextButton(
                 enabled = canSave,
-                onClick = {
-                    val isNowSettled = !isNew && (parsedTotal - parsedPaid) <= 0.005
-                    onSave(
-                        initial.copy(
-                            personName = picked?.name ?: personName.trim(),
-                            managedAccountId = if (isNew) managed?.id else initial.managedAccountId,
-                            note = note.trim(),
-                            emoji = emoji,
-                            colorHex = colorHex,
-                            totalAmount = parsedTotal,
-                            paidAmount = if (isNew) 0.0 else if (isNowSettled) parsedTotal else parsedPaid,
-                            direction = direction,
-                            dueEpochDay = dueEpochDay,
-                            isSettled = isNowSettled,
-                            // Settled here: reopening goes back to what was paid before this edit settled it.
-                            paidBeforeSettle = when {
-                                !isNowSettled -> null
-                                initial.isSettled -> initial.paidBeforeSettle
-                                else -> initial.paidAmount
-                            }
-                        ),
-                        alsoLogTransaction || (isNew && accountId != null) || (!isNew && kotlin.math.abs(paidDelta) > 0.005 && accountId != null),
-                        accountId,
-                        managed != null && selectedAccount == null && managedSide,
-                        originAccount,
-                        originAccount != null && origin?.transferFrom != null || originAccount == null && originDeducted
-                    )
-                }
+                onClick = { if (DebtLedger.asksScope(initial, saved)) askScope = true else save(SeriesScope.LATER) }
             ) {
                 Text("Save")
             }
@@ -1320,11 +1429,23 @@ private fun DebtEditorDialog(
         }
     )
 
+    if (askScope) {
+        val centred = androidx.compose.ui.text.style.TextAlign.Center
+        DimeAlertDialog(
+            onDismissRequest = { askScope = false },
+            title = { Text("Change Later Ones Too?") },
+            text = { Text("This repeats ${repeatCycle.shortLabel.lowercase(Locale.US)}. Change only this one, or this one and the ones after it?") },
+            dismissButton = { DimeTextButton(onClick = { askScope = false; save(SeriesScope.THIS) }) { Text("Only This One", textAlign = centred) } },
+            confirmButton = { DimeTextButton(onClick = { askScope = false; save(SeriesScope.LATER) }) { Text("This and Later Ones", textAlign = centred) } }
+        )
+    }
+
     if (confirmDelete && onDelete != null) {
         var removeLinked by remember { mutableStateOf(!initial.isSettled) }
+        val rhythm = initial.repeat?.cycle?.shortLabel?.lowercase(Locale.US)
         com.dime.tracker.ui.dime.DeleteDialog(
             title = "Delete Debt?",
-            message = "This action cannot be undone.",
+            message = (if (rhythm != null) "This debt repeats $rhythm, and no more will be added. " else "") + "This action cannot be undone.",
             onDismiss = { confirmDelete = false },
             onDelete = { onDelete(removeLinked) },
             extra = {
@@ -1385,8 +1506,36 @@ private fun DebtEditorDialog(
                 }
             }
         ) {
-            DimeDatePicker(state = pickerState)
+            DimeDatePicker(state = pickerState, startWeekOnMonday = startWeekOnMonday)
         }
+    }
+}
+
+/** What a repeating [debt] brings by itself: how often, the next one, and the last one if it ends. */
+private fun repeatNote(debt: Debt, today: LocalDate, money: (Double) -> String): String {
+    val rule = debt.repeat ?: return ""
+    val next = DebtLedger.nextRepeat(debt) ?: return ""
+    val last = DebtLedger.lastRepeat(debt)
+    // Its due date moves along in the same rhythm.
+    val due = rule.dueFromEpochDay?.let { DimeAnalytics.nthOccurrence(LocalDate.ofEpochDay(it), rule.cycle, rule.count + 1L) }
+    val often = when (rule.cycle) {
+        RepeatCycle.DAILY -> "every day"
+        RepeatCycle.WEEKLY -> "every week"
+        RepeatCycle.TWICE_MONTHLY -> {
+            val day = LocalDate.ofEpochDay(rule.fromEpochDay).dayOfMonth
+            "twice a month, on the ${DimeAnalytics.twiceMonthlyLabel(if (day <= 15) day else day - 15)}"
+        }
+        RepeatCycle.MONTHLY -> "every month"
+        RepeatCycle.YEARLY -> "every year"
+        RepeatCycle.NONE -> return ""
+    }
+    return buildString {
+        append(if (rule.amount > 0.0) "A new debt of ${money(rule.amount)} is added $often." else "A new debt is added $often.")
+        append(" Next: ${shortDate(next, today)}")
+        if (due != null) append(", due ${shortDate(due, today)}")
+        append(".")
+        if (last == next) append(" That is the last one.")
+        else if (last != null) append(" The last one is added on ${last.format(DEBT_FULL_DATE_FMT)}.")
     }
 }
 
@@ -1537,11 +1686,17 @@ private fun RecordDebtPaymentDialog(
     )
 }
 
+/** Started and not used up yet: then its card also says what the numbers hold. */
+private val BudgetStatus.isRunning: Boolean get() = !notStarted && !isOverBudget
+private val BudgetStatus.hasMoreToCome: Boolean get() = isRunning && scheduled > 0.005
+
 @Composable
 private fun BudgetCategoryTile(
     status: BudgetStatus,
     settings: AppSettings,
     onClick: () -> Unit,
+    /** Keeps a line for what's still to come, empty when nothing is. */
+    toComeLine: Boolean,
     modifier: Modifier = Modifier
 ) {
     val cat = status.category
@@ -1600,6 +1755,14 @@ private fun BudgetCategoryTile(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+        if (toComeLine) Text(
+            text = if (status.hasMoreToCome) "${DimeAnalytics.formatCurrency(status.scheduled, settings.currency)} to come" else "",
+            style = appFont(15, FontWeight.Medium),
+            // More than what's left.
+            color = if (status.scheduled > status.remaining + 0.005) BaryaTheme.colors.alertRed else BaryaTheme.colors.subtitleText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
 
         Spacer(modifier = Modifier.height(12.dp))
 
@@ -1646,7 +1809,6 @@ private fun BudgetEditorDialog(
     val colors = BaryaTheme.colors
     var selectedCategoryId by remember(initial) { mutableStateOf(initial.categoryId) }
     var period by remember(initial) { mutableStateOf(initial.period) }
-    var cycleAnchor by remember(initial) { mutableStateOf(initial.cycleAnchor) }
     var source by remember(initial) { mutableStateOf(initial.source) }
     val planAccounts = LocalPlanAccounts.current
     var sourceAccountId by remember(initial) { mutableStateOf(initial.sourceAccountId?.takeIf { id -> planAccounts.any { it.id == id } }) }
@@ -1666,29 +1828,27 @@ private fun BudgetEditorDialog(
         (selectedCategoryId != null && selectedCategoryId in takenCategoryIds)
     var takenCategoryHint by remember { mutableStateOf(false) }
 
-    val defaultWeeklyStart = if (startWeekOnMonday) DayOfWeek.MONDAY.value else DayOfWeek.SUNDAY.value
-    val defaultWeeklyEnd = if (startWeekOnMonday) DayOfWeek.SUNDAY.value else DayOfWeek.SATURDAY.value
-
+    // A cycle is set by the day it starts on. One saved by the day it ends on, as was possible before, starts the day after.
+    val endsOnDay = initial.cycleAnchor == BudgetCycleAnchor.ENDS_ON
     var weeklyDay by remember(initial, startWeekOnMonday) {
-        val initWeek = if (initial.period == BudgetPeriod.WEEKLY && initial.cycleDay != null) {
-            initial.cycleDay.coerceIn(1, 7)
-        } else if (initial.cycleAnchor == BudgetCycleAnchor.ENDS_ON) {
-            defaultWeeklyEnd
-        } else {
-            defaultWeeklyStart
-        }
-        androidx.compose.runtime.mutableIntStateOf(initWeek)
+        val day = initial.cycleDay?.takeIf { initial.period == BudgetPeriod.WEEKLY }?.coerceIn(1, 7)
+        mutableIntStateOf(
+            when {
+                day == null -> if (startWeekOnMonday) DayOfWeek.MONDAY.value else DayOfWeek.SUNDAY.value
+                endsOnDay -> day % 7 + 1
+                else -> day
+            }
+        )
     }
 
     var monthlyDay by remember(initial) {
-        val initMonth = if (initial.period == BudgetPeriod.MONTHLY && initial.cycleDay != null) {
-            initial.cycleDay.coerceIn(1, 31)
-        } else if (initial.cycleAnchor == BudgetCycleAnchor.ENDS_ON) {
-            31
-        } else {
-            1
-        }
-        androidx.compose.runtime.mutableIntStateOf(initMonth)
+        val day = initial.cycleDay?.takeIf { initial.period == BudgetPeriod.MONTHLY }?.coerceIn(1, 31)
+        mutableIntStateOf(if (day == null) 1 else if (endsOnDay) day % 31 + 1 else day)
+    }
+
+    /** The first of the two paydays; the second is 15 days later. */
+    var firstPayday by remember(initial) {
+        mutableIntStateOf(initial.cycleDay?.takeIf { initial.period == BudgetPeriod.TWICE_MONTHLY }?.coerceIn(1, 15) ?: USUAL_PAYDAYS.first())
     }
 
     var amountText by remember(initial) {
@@ -1721,27 +1881,30 @@ private fun BudgetEditorDialog(
 
     val activeCycleDay = when (period) {
         BudgetPeriod.WEEKLY -> weeklyDay
+        BudgetPeriod.TWICE_MONTHLY -> firstPayday
         BudgetPeriod.MONTHLY -> monthlyDay
         BudgetPeriod.CUSTOM -> customLengthDays
         BudgetPeriod.DAILY, BudgetPeriod.YEARLY -> null
     }
     fun cycleOn(date: LocalDate) = DimeAnalytics.budgetCycleRange(
         period = period,
-        cycleAnchor = cycleAnchor,
         cycleDay = activeCycleDay,
         referenceDate = date,
         startWeekOnMonday = startWeekOnMonday,
         customStartEpochDay = customStart.toEpochDay().takeIf { period == BudgetPeriod.CUSTOM }
     )
     // A budget starting on a day can begin with the cycle already running, or wait for the next one.
-    val picksFirstCycle = cycleAnchor == BudgetCycleAnchor.STARTS_ON && (period == BudgetPeriod.WEEKLY || period == BudgetPeriod.MONTHLY)
+    val picksFirstCycle = period == BudgetPeriod.WEEKLY || period == BudgetPeriod.TWICE_MONTHLY || period == BudgetPeriod.MONTHLY
     val currentCycle = cycleOn(today)
     val nextCycle = cycleOn(currentCycle.second.plusDays(1))
-    // Null until chosen: a day still ahead in this month or week means the coming one.
+    // Null until chosen: a day still ahead in this month or week means the coming one. Between two paydays there always
+    // is one ahead, so that says nothing.
     var waitsForNext by remember(initial) { mutableStateOf<Boolean?>((initial.customStartEpochDay ?: Long.MIN_VALUE) > today.toEpochDay()) }
-    val nextIsThisPeriod = if (period == BudgetPeriod.WEEKLY) {
-        !nextCycle.first.isAfter(DimeAnalytics.budgetCycleRange(BudgetPeriod.WEEKLY, referenceDate = today, startWeekOnMonday = startWeekOnMonday).second)
-    } else java.time.YearMonth.from(nextCycle.first) == java.time.YearMonth.from(today)
+    val nextIsThisPeriod = when (period) {
+        BudgetPeriod.WEEKLY -> !nextCycle.first.isAfter(DimeAnalytics.budgetCycleRange(BudgetPeriod.WEEKLY, referenceDate = today, startWeekOnMonday = startWeekOnMonday).second)
+        BudgetPeriod.MONTHLY -> java.time.YearMonth.from(nextCycle.first) == java.time.YearMonth.from(today)
+        else -> false
+    }
     val startsNext = picksFirstCycle && (waitsForNext ?: nextIsThisPeriod)
     val previewCycle = if (startsNext) nextCycle else currentCycle
     val previewRangeLabel = remember(previewCycle) {
@@ -1853,32 +2016,33 @@ private fun BudgetEditorDialog(
                 }
                 if (categoryConflict || takenCategoryHint) com.dime.tracker.ui.dime.FormNote("A budget already exists for that selection. Edit it instead.", error = true)
 
-                val cycles = period == BudgetPeriod.WEEKLY || period == BudgetPeriod.MONTHLY
                 com.dime.tracker.ui.dime.FormCard {
                     com.dime.tracker.ui.dime.DropdownRow("Time Frame", period.label) { close ->
                         BudgetPeriod.entries.forEach { p ->
                             com.dime.tracker.ui.dime.GlassPopoverRow(p.label, selected = p == period, onClick = { close(); period = p; waitsForNext = null })
                         }
                     }
-                    if (cycles) {
-                        com.dime.tracker.ui.dime.FormDivider()
-                        com.dime.tracker.ui.dime.DropdownRow("Cycle", cycleAnchor.label) { close ->
-                            BudgetCycleAnchor.entries.forEach { a ->
-                                com.dime.tracker.ui.dime.GlassPopoverRow(a.label, selected = a == cycleAnchor, onClick = { close(); cycleAnchor = a; waitsForNext = null })
-                            }
-                        }
-                        com.dime.tracker.ui.dime.FormDivider()
-                    }
+                    if (picksFirstCycle) com.dime.tracker.ui.dime.FormDivider()
                     if (period == BudgetPeriod.WEEKLY) {
                         fun name(day: DayOfWeek) = day.getDisplayName(JavaTextStyle.FULL, Locale.US)
-                        com.dime.tracker.ui.dime.DropdownRow("Day", name(DayOfWeek.of(weeklyDay.coerceIn(1, 7)))) { close ->
+                        com.dime.tracker.ui.dime.DropdownRow("Starts On", name(DayOfWeek.of(weeklyDay.coerceIn(1, 7)))) { close ->
                             orderedWeekdays.forEach { d ->
                                 com.dime.tracker.ui.dime.GlassPopoverRow(name(d), selected = d.value == weeklyDay, onClick = { close(); weeklyDay = d.value; waitsForNext = null })
                             }
                         }
                     } else if (period == BudgetPeriod.MONTHLY) {
-                        com.dime.tracker.ui.dime.DropdownRow("Day", "The ${DimeAnalytics.formatOrdinalDay(monthlyDay)}") { close ->
+                        com.dime.tracker.ui.dime.DropdownRow("Starts On", "The ${DimeAnalytics.formatOrdinalDay(monthlyDay)}") { close ->
                             com.dime.tracker.ui.dime.MonthDayGrid(monthlyDay) { close(); monthlyDay = it; waitsForNext = null }
+                        }
+                    } else if (period == BudgetPeriod.TWICE_MONTHLY) {
+                        com.dime.tracker.ui.dime.DropdownRow("Paydays", DimeAnalytics.twiceMonthlyLabel(firstPayday)) { close ->
+                            @Composable
+                            fun Paydays(first: Int) = com.dime.tracker.ui.dime.GlassPopoverRow(
+                                DimeAnalytics.twiceMonthlyLabel(first), selected = first == firstPayday, onClick = { close(); firstPayday = first; waitsForNext = null }
+                            )
+                            USUAL_PAYDAYS.forEach { Paydays(it) }
+                            com.dime.tracker.ui.dime.FormDivider()
+                            (1..15).filter { it !in USUAL_PAYDAYS }.forEach { Paydays(it) }
                         }
                     }
                     if (picksFirstCycle) {
@@ -1903,8 +2067,9 @@ private fun BudgetEditorDialog(
                         if (startsLater) append("Starts ${previewCycle.first.format(DEBT_SHORT_DATE_FMT)}. Spending before then won't count.")
                         else append("Now: $previewRangeLabel · $previewDaysLeft ${if (previewDaysLeft == 1) "day" else "days"} left.")
                         if (period == BudgetPeriod.CUSTOM) append(" Then a new $customLengthDays-day cycle starts.")
-                        if (period == BudgetPeriod.MONTHLY && monthlyDay >= 29) append(" Shorter months use their last day.")
-                        if (cycles && cycleAnchor != initial.cycleAnchor) append(" Changing the cycle changes which dates count.")
+                        if (period == BudgetPeriod.MONTHLY && monthlyDay >= 29 || period == BudgetPeriod.TWICE_MONTHLY && firstPayday + 15 >= 29) {
+                            append(" Shorter months use their last day.")
+                        }
                     }
                 )
 
@@ -1924,7 +2089,7 @@ private fun BudgetEditorDialog(
                             categoryId = selectedCategoryId,
                             limitAmount = parsedAmount,
                             period = period,
-                            cycleAnchor = cycleAnchor,
+                            cycleAnchor = BudgetCycleAnchor.STARTS_ON,
                             cycleDay = activeCycleDay,
                             customStartEpochDay = if (period == BudgetPeriod.CUSTOM) {
                                 customStart.toEpochDay()
@@ -1962,6 +2127,9 @@ private fun BudgetEditorDialog(
         }
     )
 }
+
+/** The first of the two days of the usual paydays, listed before the others. */
+private val USUAL_PAYDAYS = listOf(15, 1, 5, 10)
 
 /** The user's accounts, for showing and picking where a budget's money comes from. */
 internal val LocalLastAccountId = androidx.compose.runtime.staticCompositionLocalOf<Long?> { null }

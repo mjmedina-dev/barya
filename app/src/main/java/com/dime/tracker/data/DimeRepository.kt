@@ -10,6 +10,8 @@ import com.dime.tracker.model.Ledger
 import com.dime.tracker.model.LedgerChange
 import com.dime.tracker.model.DimeAnalytics
 import com.dime.tracker.model.RepeatCycle
+import com.dime.tracker.model.Series
+import com.dime.tracker.model.SeriesScope
 import com.dime.tracker.model.Transaction
 import com.dime.tracker.reminders.BaryaAlerts
 import com.dime.tracker.reminders.BaryaReminderScheduler
@@ -41,11 +43,13 @@ interface BaryaRepository {
     val transfers: StateFlow<List<Transfer>>
 
     fun refreshAll()
-    fun saveTransaction(tx: Transaction)
+    /** [onSaved] gets the entry's id on the main thread. */
+    fun saveTransaction(tx: Transaction, onSaved: ((Long) -> Unit)? = null)
     fun deleteTransaction(txId: Long)
     fun addCategory(category: Category, onCreated: ((Long) -> Unit)? = null)
     fun updateCategory(category: Category) = Unit
-    fun deleteCategory(categoryId: Long, onResult: ((Boolean) -> Unit)? = null)
+    /** Deletes a category, moving its entries to [moveToId]. Refused when it has entries and nowhere to move them, or is the last of its type. */
+    fun deleteCategory(categoryId: Long, moveToId: Long? = null, onResult: ((Boolean) -> Unit)? = null)
     fun saveBudget(budget: Budget)
     fun deleteBudget(budgetId: Long)
     fun saveDebt(debt: Debt)
@@ -203,19 +207,23 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
         }
     }
 
-    override fun saveTransaction(tx: Transaction) {
+    override fun saveTransaction(tx: Transaction, onSaved: ((Long) -> Unit)?) {
         ioScope.launch {
-            val root = tx.templateId?.let { id -> _transactions.value.firstOrNull { it.id == id } }
-            val (normalized, changedRoot) = DimeAnalytics.repeatEdit(tx, root, LocalDate.now())
-            if (changedRoot != null) db.updateTransaction(changedRoot)
-            if (normalized.id == 0L) {
+            val changed = Series.edit(_transactions.value, tx, SeriesScope.THIS, LocalDate.now())
+            changed.drop(1).forEach(db::updateTransaction)
+            val normalized = changed.first()
+            val id = if (normalized.id == 0L) {
                 // First in its day, even when an entry there carries a later time (a backup, a changed clock).
                 val latest = _transactions.value.filter { it.dateEpochDay == normalized.dateEpochDay }.maxOfOrNull { it.createdAtMillis } ?: 0L
                 db.insertTransaction(normalized.copy(createdAtMillis = maxOf(normalized.createdAtMillis, latest + 1)))
-            } else db.updateTransaction(normalized)
+            } else {
+                db.updateTransaction(normalized)
+                normalized.id
+            }
             // A new or back-dated series may already have due instances.
             if (normalized.repeatCycle != RepeatCycle.NONE) db.materializeDueRecurring(LocalDate.now())
             _transactions.value = db.getAllTransactions()
+            if (onSaved != null) withContext(Dispatchers.Main.immediate) { onSaved(id) }
             checkBudgets()
             refreshWidgets()
         }
@@ -259,15 +267,24 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
         }
     }
 
-    override fun deleteCategory(categoryId: Long, onResult: ((Boolean) -> Unit)?) {
+    override fun deleteCategory(categoryId: Long, moveToId: Long?, onResult: ((Boolean) -> Unit)?) {
         ioScope.launch {
-            val isSystem = _categories.value.firstOrNull { it.id == categoryId }?.systemKey != null
+            val category = _categories.value.firstOrNull { it.id == categoryId && it.systemKey == null }
+            val others = _categories.value.filter { it.id != categoryId && it.type == category?.type && it.systemKey == null }
+            val moveTo = others.firstOrNull { it.id == moveToId }?.id
             val inUse = _transactions.value.any { it.categoryId == categoryId }
-            val deleted = !inUse && !isSystem
+            val deleted = category != null && others.isNotEmpty() && (!inUse || moveTo != null)
             if (deleted) {
-                db.deleteCategory(categoryId)
+                db.deleteCategory(categoryId, moveTo)
                 _categories.value = db.getAllCategories()
-                _budgets.value = db.getAllBudgets()
+                if (inUse) _transactions.value = db.getAllTransactions()
+                val budgets = db.getAllBudgets()
+                _budgets.value = budgets
+                val pinned = _settings.value.widgetBudgetId
+                if (pinned != null && budgets.none { it.id == pinned }) {
+                    _settings.update { it.copy(widgetBudgetId = null) }
+                    SettingsStore.save(prefs, _settings.value)
+                }
                 refreshWidgets()
             }
             if (onResult != null) {
@@ -320,7 +337,7 @@ class OfflineFirstBaryaRepository(context: Context) : BaryaRepository {
                 tx.copy(createdAtMillis = at)
             }
             db.applyLedger(change.copy(transactions = entries))
-            if (entries.any { it.repeatCycle != RepeatCycle.NONE }) db.materializeDueRecurring(LocalDate.now())
+            if (entries.any { it.repeatCycle != RepeatCycle.NONE } || change.debts.any { it.repeat != null }) db.materializeDueRecurring(LocalDate.now())
             val debts = db.getAllDebts()
             val transfers = db.getAllTransfers()
             val transactions = db.getAllTransactions()

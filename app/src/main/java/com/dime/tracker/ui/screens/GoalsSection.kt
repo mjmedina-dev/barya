@@ -52,6 +52,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 
 private val GOAL_DATE = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US)
@@ -74,6 +75,7 @@ internal fun GoalsContent(
     accounts: List<Account> = emptyList(),
     /** Into a goal (positive) or out of it (negative), from or into the account (null: none), in one step. */
     onMoveMoney: (goalId: Long, amount: Double, accountId: Long?) -> Unit = { _, _, _ -> },
+    today: LocalDate = LocalDate.now(),
 ) {
     var editing by remember { mutableStateOf<Goal?>(null) }
     var contributing by remember { mutableStateOf<Goal?>(null) }
@@ -98,10 +100,10 @@ internal fun GoalsContent(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = com.dime.tracker.ui.dime.LocalHeaderInset.current, bottom = bottomPadding),
             modifier = Modifier.fillMaxSize()
         ) {
-            items(goals, key = { it.id }) { goal ->
+            items(goals, key = { it.id }, contentType = { "goal_card" }) { goal ->
                 Box(Modifier.animateItem()) {
                     GoalCard(
-                        goal, settings,
+                        goal, settings, today,
                         onClick = { editing = goal },
                         onAdd = { takingOut = false; contributing = goal },
                         onTakeOut = { takingOut = true; contributing = goal }
@@ -131,8 +133,24 @@ internal fun GoalsContent(
     }
 }
 
+/** What to put in, and how often, to reach [goal] by [due]; or that the day has passed. */
+private fun goalPlan(goal: Goal, due: LocalDate, today: LocalDate, money: (Double) -> String): String {
+    val by = due.format(GOAL_DATE)
+    if (due.isBefore(today)) return "Past its target date, $by"
+    val months = ChronoUnit.MONTHS.between(today, due)
+    val weeks = ChronoUnit.WEEKS.between(today, due)
+    // Rounded up, so the last one doesn't leave it a cent short.
+    fun each(times: Long) = java.math.BigDecimal.valueOf(DimeAnalytics.roundToCents(goal.remaining))
+        .divide(java.math.BigDecimal.valueOf(times), 2, java.math.RoundingMode.UP).toDouble()
+    return when {
+        months >= 1 -> "${money(each(months))} a month to reach it by $by"
+        weeks >= 1 -> "${money(each(weeks))} a week to reach it by $by"
+        else -> "${money(each(1))} more to reach it by $by"
+    }
+}
+
 @Composable
-private fun GoalCard(goal: Goal, settings: AppSettings, onClick: () -> Unit, onAdd: () -> Unit, onTakeOut: () -> Unit) {
+private fun GoalCard(goal: Goal, settings: AppSettings, today: LocalDate, onClick: () -> Unit, onAdd: () -> Unit, onTakeOut: () -> Unit) {
     val colors = BaryaTheme.colors
     val accent = Color(goal.colorHex)
     fun money(v: Double) = DimeAnalytics.formatCurrency(v, settings.currency)
@@ -144,12 +162,16 @@ private fun GoalCard(goal: Goal, settings: AppSettings, onClick: () -> Unit, onA
             ) { Text(goal.emoji, style = appFont(20)) }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(goal.name, style = appFont(17, FontWeight.SemiBold), color = colors.primaryText, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                val due = goal.dueEpochDay?.let(LocalDate::ofEpochDay)
                 val sub = when {
                     goal.isReached -> "Goal reached 🎉"
-                    goal.dueEpochDay != null -> "By " + LocalDate.ofEpochDay(goal.dueEpochDay).format(GOAL_DATE)
+                    due != null -> goalPlan(goal, due, today, ::money)
                     else -> "No target date"
                 }
-                Text(sub, style = appFont(15, FontWeight.Medium), color = colors.subtitleText, maxLines = 1)
+                Text(
+                    sub, style = appFont(15, FontWeight.Medium), maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    color = if (!goal.isReached && due != null && due.isBefore(today)) colors.alertRed else colors.subtitleText
+                )
             }
             Text("${(goal.progress * 100).toInt()}%", style = appFont(17, FontWeight.SemiBold), color = colors.subtitleText)
         }
@@ -267,7 +289,7 @@ private fun GoalEditor(
                 }) { Text("Select") }
             },
             dismissButton = { DimeTextButton(onClick = { pickDate = false }) { Text("Cancel") } }
-        ) { DimeDatePicker(state = state) }
+        ) { DimeDatePicker(state = state, startWeekOnMonday = settings.startWeekOnMonday) }
     }
     if (confirmDelete && onDelete != null) {
         // What the goal holds goes back where it came from: the account money last moved with, if it's still there.

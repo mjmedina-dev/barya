@@ -40,7 +40,7 @@ object SettingsStore {
         const val UPCOMING = "show_upcoming"
         const val ANIMATED = "animated_charts"
         const val HAPTICS = "haptics_enabled"
-        /** Renamed when Net Total became the default, so it shows for everyone until they pick another. */
+        /** Renamed when Left to Spend Today became the default, so it shows for everyone until they pick another. */
         const val SUMMARY = "log_summary_mode_2"
         const val REMINDER_ON = "reminder_enabled"
         const val REMINDER_RANDOM = "reminder_random"
@@ -58,6 +58,8 @@ object SettingsStore {
     const val KEY_LAST_BACKUP_AT = "last_backup_at"
     const val KEY_BACKUP_REMINDED_AT = "backup_reminded_at"
     const val KEY_ALERTED_PREFIX = "budget_alert_"
+    /** Whether the app has asked to show notifications: only once, when something first needs them. */
+    const val KEY_NOTIFICATIONS_ASKED = "notifications_asked"
 
     fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).also { keepTheme(context, it) }

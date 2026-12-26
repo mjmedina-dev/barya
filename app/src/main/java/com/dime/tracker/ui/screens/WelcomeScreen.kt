@@ -48,7 +48,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -90,8 +89,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -102,23 +99,17 @@ import com.dime.tracker.model.AppSettings
 import com.dime.tracker.model.Budget
 import com.dime.tracker.model.Category
 import com.dime.tracker.model.DimeAnalytics
-import com.dime.tracker.model.PinHasher
 import com.dime.tracker.model.TransactionType
 import com.dime.tracker.reminders.BaryaReminderScheduler
 import com.dime.tracker.ui.components.dimePressableScale
-import com.dime.tracker.ui.dime.DimeAlertDialog
 import com.dime.tracker.ui.dime.DimeSwitch
-import com.dime.tracker.ui.dime.DimeTextButton
-import com.dime.tracker.ui.dime.DimeTextField
 import com.dime.tracker.ui.dime.GlassIconButton
 import com.dime.tracker.ui.dime.appFont
 import com.dime.tracker.ui.theme.BaryaTheme
 import com.dime.tracker.ui.theme.LocalReducedMotion
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 /** Whether to show the welcome flow: until it's finished, and only on an app with nothing in it yet. */
@@ -432,10 +423,17 @@ private fun FinishPage(settings: AppSettings, biometricAvailable: Boolean, onCon
             Text("Your records stay on your phone", style = appFont(15), color = colors.subtitleText)
         }
     }
-    if (choosingPin) BackupPinDialog(onDismiss = { choosingPin = false }) { hashed ->
-        choosingPin = false
-        onUpdateSettings { it.copy(passcode = hashed, biometricUnlock = true) }
-    }
+    // The biometric lock needs a PIN behind it, for when the fingerprint or face isn't recognised.
+    if (choosingPin) PinDialog(
+        title = "Choose a Backup PIN",
+        message = "Choose a 4-digit PIN for when your fingerprint or face isn't recognized.",
+        saveLabel = "Turn On",
+        onDismiss = { choosingPin = false },
+        onSave = { hashed ->
+            choosingPin = false
+            onUpdateSettings { it.copy(passcode = hashed, biometricUnlock = true) }
+        }
+    )
 }
 
 @Composable
@@ -459,42 +457,6 @@ private fun SetupSwitch(icon: Int, tint: Color, title: String, message: String, 
         }
         DimeSwitch(checked = checked, onCheckedChange = null)
     }
-}
-
-/** The biometric lock needs a PIN behind it, for when the fingerprint or face isn't recognised. */
-@Composable
-private fun BackupPinDialog(onDismiss: () -> Unit, onChosen: (hashed: String) -> Unit) {
-    var pin by remember { mutableStateOf("") }
-    // Hashing is slow on purpose, so it runs off the main thread.
-    var saving by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    DimeAlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Choose a Backup PIN") },
-        text = {
-            Column(verticalArrangement = com.dime.tracker.ui.dime.FormSpacing) {
-                Text("Choose a 4-digit PIN. A forgotten PIN cannot be recovered.", style = appFont(15, FontWeight.Medium))
-                DimeTextField(
-                    value = pin,
-                    onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) pin = it },
-                    label = { Text("4-digit PIN") },
-                    singleLine = true,
-                    enabled = !saving,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        dismissButton = { DimeTextButton(onClick = onDismiss) { Text("Cancel") } },
-        confirmButton = {
-            DimeTextButton(enabled = pin.length == 4 && !saving, onClick = {
-                saving = true
-                val typed = pin
-                scope.launch { onChosen(withContext(Dispatchers.Default) { PinHasher.hash(typed) }) }
-            }) { Text("Turn On") }
-        }
-    )
 }
 
 /**
@@ -611,8 +573,7 @@ private fun CategoriesPage(
 
     if (adding) NewCategoryDialog(initialType = type, onDismiss = { adding = false }, onSave = { adding = false; type = it.type; onAdd(it) })
     editing?.let { category ->
-        // Once changed it's the user's own, so Settings lets them change it again.
-        NewCategoryDialog(editingCategory = category, onDismiss = { editing = null }, onSave = { editing = null; onUpdate(it.copy(isDefault = false)) })
+        NewCategoryDialog(editingCategory = category, onDismiss = { editing = null }, onSave = { editing = null; onUpdate(it) })
     }
     deleting?.let { category ->
         com.dime.tracker.ui.dime.DeleteDialog(

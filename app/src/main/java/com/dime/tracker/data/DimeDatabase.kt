@@ -12,7 +12,10 @@ import com.dime.tracker.model.BudgetPeriod
 import com.dime.tracker.model.Category
 import com.dime.tracker.model.Debt
 import com.dime.tracker.model.DebtDirection
+import com.dime.tracker.model.DebtLedger
 import com.dime.tracker.model.DebtPart
+import com.dime.tracker.model.DebtRepeat
+import com.dime.tracker.model.Ledger
 import com.dime.tracker.model.LedgerChange
 import com.dime.tracker.model.DimeAnalytics
 import com.dime.tracker.model.RepeatCycle
@@ -91,6 +94,7 @@ class DimeDatabase private constructor(context: Context) :
         addVersion11(db)
         addVersion14(db)
         addVersion15(db)
+        addVersion17(db)
         seedDefaultCategories(db)
         seedDebtCategories(db)
         seedHeldCategories(db)
@@ -155,6 +159,7 @@ class DimeDatabase private constructor(context: Context) :
         if (oldVersion < 16) db.execSQL(
             "UPDATE categories SET emoji = ? WHERE system_key = ? AND emoji = '🏠'", arrayOf<Any>(MANAGED_EMOJI, Category.SYSTEM_KEY_HELD)
         )
+        if (oldVersion < 17) addVersion17(db)
     }
 
     /** The accounts left out of the totals, known as soon as the database opens: alarms and widgets need them too. */
@@ -163,6 +168,18 @@ class DimeDatabase private constructor(context: Context) :
         DimeAnalytics.hiddenAccountIds = db.rawQuery("SELECT id FROM accounts WHERE included = 0", null).use { c ->
             buildSet { while (c.moveToNext()) add(c.getLong(0)) }
         }
+    }
+
+    /** Version 17: debts can come back by themselves, and a series keeps its days when another of its entries takes over. */
+    private fun addVersion17(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE transactions ADD COLUMN repeat_from INTEGER")
+        db.execSQL("ALTER TABLE debts ADD COLUMN repeat_cycle TEXT")
+        db.execSQL("ALTER TABLE debts ADD COLUMN repeat_amount REAL")
+        db.execSQL("ALTER TABLE debts ADD COLUMN repeat_from INTEGER")
+        db.execSQL("ALTER TABLE debts ADD COLUMN repeat_due_from INTEGER")
+        db.execSQL("ALTER TABLE debts ADD COLUMN repeat_count INTEGER")
+        db.execSQL("ALTER TABLE debts ADD COLUMN repeat_left INTEGER")
+        db.execSQL("ALTER TABLE debts ADD COLUMN in_series INTEGER NOT NULL DEFAULT 0")
     }
 
     /** Version 15: entries and transfers are linked to their debt, instead of being matched by name. */
@@ -438,7 +455,9 @@ class DimeDatabase private constructor(context: Context) :
         )
     }
 
-    fun deleteCategory(categoryId: Long) = inTransaction {
+    /** Deletes a category with its budget, first moving its entries to [moveToId] when there is one. */
+    fun deleteCategory(categoryId: Long, moveToId: Long? = null) = inTransaction {
+        if (moveToId != null) update("transactions", ContentValues().apply { put("category_id", moveToId) }, "category_id = ?", arrayOf(categoryId.toString()))
         delete("categories", "id = ? AND system_key IS NULL", arrayOf(categoryId.toString()))
         delete("budgets", "category_id = ?", arrayOf(categoryId.toString()))
         Unit
@@ -452,7 +471,7 @@ class DimeDatabase private constructor(context: Context) :
             """
             SELECT id, amount, note, category_id, type, date_epoch_day, created_at_millis,
                    repeat_cycle, template_id, last_generated_epoch_day, account_id,
-                   debt_id, debt_part, debt_pair
+                   debt_id, debt_part, debt_pair, repeat_from
             FROM transactions
             ORDER BY date_epoch_day DESC, created_at_millis DESC, id DESC
             """.trimIndent(),
@@ -477,7 +496,8 @@ class DimeDatabase private constructor(context: Context) :
         accountId = if (isNull(10)) null else getLong(10),
         debtId = if (isNull(11)) null else getLong(11),
         debtPart = if (isNull(12)) null else runCatching { DebtPart.valueOf(getString(12)) }.getOrNull(),
-        debtPair = if (isNull(13)) null else getLong(13)
+        debtPair = if (isNull(13)) null else getLong(13),
+        repeatFromEpochDay = if (isNull(14)) null else getLong(14)
     )
 
     private fun transactionValues(tx: Transaction, includeCreated: Boolean) = ContentValues().apply {
@@ -495,6 +515,7 @@ class DimeDatabase private constructor(context: Context) :
         put("debt_id", tx.debtId)
         put("debt_part", tx.debtPart?.name)
         put("debt_pair", tx.debtPair)
+        put("repeat_from", tx.repeatFromEpochDay)
     }
 
     fun insertTransaction(tx: Transaction): Long =
@@ -523,10 +544,10 @@ class DimeDatabase private constructor(context: Context) :
     }
 
     /**
-     * Inserts every recurring instance due up to [today] and advances each root's
+     * Adds every charge and every repeating debt due up to [today] and advances each root's
      * `last_generated_epoch_day`, atomically. Safe to call from any process component
      * (app, widget, reminder) — the shared transaction prevents duplicate inserts.
-     * Returns the number of rows inserted.
+     * Returns the number of entries and debts saved.
      */
     @Synchronized
     fun materializeDueRecurring(today: LocalDate = LocalDate.now()): Int {
@@ -536,12 +557,12 @@ class DimeDatabase private constructor(context: Context) :
                 "AND date_epoch_day <= ? AND (last_generated_epoch_day IS NULL OR last_generated_epoch_day < ?) LIMIT 1",
             arrayOf(todayEpoch.toString(), todayEpoch.toString())
         ).use { it.moveToFirst() }
-        if (!hasPending) return 0
+        val hasRepeatingDebt = readableDatabase.rawQuery("SELECT 1 FROM debts WHERE repeat_cycle IS NOT NULL LIMIT 1", null).use { it.moveToFirst() }
+        if (!hasPending && (!hasRepeatingDebt || getAllDebts().none { d -> DebtLedger.nextRepeat(d)?.let { it <= today } == true })) return 0
 
         return inTransaction {
-            val all = getAllTransactions()
-            val due = DimeAnalytics.findDueRecurringInstances(all, today)
-            due.forEach { insert("transactions", null, transactionValues(it, includeCreated = true)) }
+            val change = DebtLedger.repeatsDue(Ledger(getAllDebts(), getAllTransactions(), getAllTransfers(), getAllCategories(), getAllAccounts()), today)
+            applyLedger(change)
             val cv = ContentValues().apply { put("last_generated_epoch_day", todayEpoch) }
             update(
                 "transactions", cv,
@@ -549,7 +570,7 @@ class DimeDatabase private constructor(context: Context) :
                     "AND (last_generated_epoch_day IS NULL OR last_generated_epoch_day < ?)",
                 arrayOf(todayEpoch.toString(), todayEpoch.toString())
             )
-            due.size
+            change.transactions.size + change.debts.size
         }
     }
 
@@ -657,7 +678,7 @@ class DimeDatabase private constructor(context: Context) :
             """
             SELECT id, person_name, note, emoji, color_hex, total_amount, paid_amount,
                    direction, created_epoch_day, due_epoch_day, is_settled, paid_before_settle,
-                   managed_account_id
+                   managed_account_id, in_series, repeat_cycle, repeat_amount, repeat_from, repeat_due_from, repeat_count, repeat_left
             FROM debts
             ORDER BY is_settled ASC,
                      CASE WHEN due_epoch_day IS NULL THEN 1 ELSE 0 END ASC,
@@ -681,12 +702,25 @@ class DimeDatabase private constructor(context: Context) :
                         dueEpochDay = if (cursor.isNull(9)) null else cursor.getLong(9),
                         isSettled = cursor.getInt(10) == 1,
                         paidBeforeSettle = if (cursor.isNull(11)) null else cursor.getDouble(11),
-                        managedAccountId = if (cursor.isNull(12)) null else cursor.getLong(12)
+                        managedAccountId = if (cursor.isNull(12)) null else cursor.getLong(12),
+                        inSeries = cursor.getInt(13) != 0,
+                        repeat = cursor.toDebtRepeat(14)
                     )
                 )
             }
         }
         return list
+    }
+
+    /** A debt's repeat from the six columns from [at] on. */
+    private fun Cursor.toDebtRepeat(at: Int): DebtRepeat? {
+        val cycle = getStringOrNull(at)?.let { runCatching { RepeatCycle.valueOf(it) }.getOrNull() } ?: return null
+        if (cycle == RepeatCycle.NONE || isNull(at + 1) || isNull(at + 2)) return null
+        return DebtRepeat(
+            cycle = cycle, amount = getDouble(at + 1), fromEpochDay = getLong(at + 2),
+            dueFromEpochDay = if (isNull(at + 3)) null else getLong(at + 3),
+            count = getInt(at + 4), left = if (isNull(at + 5)) null else getInt(at + 5)
+        )
     }
 
     private fun debtValues(debt: Debt) = ContentValues().apply {
@@ -702,13 +736,20 @@ class DimeDatabase private constructor(context: Context) :
         put("is_settled", if (debt.isSettled) 1 else 0)
         if (debt.paidBeforeSettle != null) put("paid_before_settle", debt.paidBeforeSettle) else putNull("paid_before_settle")
         if (debt.managedAccountId != null) put("managed_account_id", debt.managedAccountId) else putNull("managed_account_id")
+        put("in_series", if (debt.inSeries) 1 else 0)
+        put("repeat_cycle", debt.repeat?.cycle?.name)
+        put("repeat_amount", debt.repeat?.amount)
+        put("repeat_from", debt.repeat?.fromEpochDay)
+        put("repeat_due_from", debt.repeat?.dueFromEpochDay)
+        put("repeat_count", debt.repeat?.count)
+        put("repeat_left", debt.repeat?.left)
     }
 
     /** Saves a debt and what is linked to it in one step: all of it, or none. */
     fun applyLedger(change: LedgerChange) = inTransaction {
         fun remove(table: String, ids: Set<Long>) = ids.forEach { delete(table, "id = ?", arrayOf(it.toString())) }
         fun save(table: String, id: Long, values: ContentValues): Long {
-            if (id != 0L) values.put("id", id)
+            if (id > 0L) values.put("id", id)
             val saved = insertWithOnConflict(table, null, values, SQLiteDatabase.CONFLICT_REPLACE)
             check(saved != -1L) { "Could not save to $table" }
             return saved
@@ -716,12 +757,13 @@ class DimeDatabase private constructor(context: Context) :
         remove("transactions", change.deletedTransactionIds)
         remove("transfers", change.deletedTransferIds)
         remove("debts", change.deletedDebtIds)
-        var newDebt: Long? = null
+        // New debts get their id here, and what is linked to them follows.
+        val newDebts = HashMap<Long, Long>()
         change.debts.forEach { d ->
             val id = save("debts", d.id, debtValues(d))
-            if (d.id == 0L) newDebt = id
+            if (d.id <= 0L) newDebts[if (d.id == 0L) LedgerChange.NEW_DEBT else d.id] = id
         }
-        fun debtOf(id: Long?) = if (id == LedgerChange.NEW_DEBT) newDebt else id
+        fun debtOf(id: Long?) = if (id != null && id < 0L) newDebts[id] else id
         change.transactions.forEach { t ->
             save("transactions", t.id, transactionValues(t.copy(debtId = debtOf(t.debtId)), includeCreated = true))
         }
@@ -1072,7 +1114,7 @@ class DimeDatabase private constructor(context: Context) :
 
     companion object {
         private const val DB_NAME = "dime_tracker.db"
-        private const val DB_VERSION = 16
+        private const val DB_VERSION = 17
         private const val MANAGED_EMOJI = "🗂️"
 
         @Volatile

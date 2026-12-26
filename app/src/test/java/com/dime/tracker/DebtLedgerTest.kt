@@ -360,4 +360,114 @@ class DebtLedgerTest {
         assertEquals(500.0, spent(Budget(categoryId = null, limitAmount = 5000.0, sourceAccountId = wallet)), 0.001)
         assertEquals(1500.0, spent(Budget(categoryId = null, limitAmount = 5000.0)), 0.001)
     }
+
+    /** Another expense the Dorm account pays for, added to [onto] (null: a debt of its own). */
+    private fun spend(amount: Double, onto: Debt?, note: String = "Snacks"): Transaction {
+        val expense = Transaction(amount = amount, note = note, categoryId = 1, type = TransactionType.EXPENSE, dateEpochDay = day, accountId = dorm)
+        apply(DebtLedger.spend(ledger, expense, ledger.accounts.first { it.id == dorm }, onto?.id))
+        return ledger.transactions.maxBy { it.id }
+    }
+
+    @Test
+    fun anExpenseCanBeAddedToAnOpenDebt() {
+        val lunch = lunch()
+        pay(lunch, 50.0)
+        val snacks = spend(100.0, debt(lunch.id))
+        assertEquals(1, ledger.debts.size)
+        assertEquals(149.0, debt(lunch.id).remainingAmount, 0.001)
+        assertEquals("Mcdo", debt(lunch.id).note)
+        check(walletIs = 450.0, dormIs = 851.0)
+        // Both are the user's own spending; the payment isn't.
+        val byId = ledger.categories.associateBy { it.id }
+        assertEquals(199.0, ledger.transactions.filter { it.type == TransactionType.EXPENSE && DimeAnalytics.isBorrowedSpending(it, byId) }.sumOf { it.amount }, 0.001)
+        // Paid off in full, nothing is left to add to, so the next one is a debt of its own.
+        pay(debt(lunch.id), 149.0)
+        assertTrue(debt(lunch.id).isSettled)
+        assertTrue(DebtLedger.openDebtsTo(ledger.debts, dorm).isEmpty())
+        spend(10.0, debt(lunch.id))
+        assertEquals(2, ledger.debts.size)
+        assertEquals(snacks.debtId, lunch.id)
+    }
+
+    @Test
+    fun deletingOneOfADebtsExpensesLeavesTheRest() {
+        for (first in listOf(true, false)) {
+            reset()
+            val lunch = lunch()
+            pay(lunch, 50.0)
+            val snacks = spend(100.0, debt(lunch.id))
+            val before = ledger
+            val gone = if (first) ledger.originOf(lunch.id)!! else snacks
+            val change = DebtLedger.deleteEntry(ledger, gone)
+            apply(change)
+            assertEquals(if (first) 50.0 else 49.0, debt(lunch.id).remainingAmount, 0.001)
+            assertEquals(50.0, debt(lunch.id).paidAmount, 0.001)
+            check(walletIs = 450.0, dormIs = if (first) 950.0 else 951.0)
+            apply(DebtLedger.undo(before, change))
+            assertEquals(before.debts, ledger.debts)
+            assertEquals(before.transactions.toSet(), ledger.transactions.toSet())
+            // The last one takes the debt with it.
+            apply(DebtLedger.deleteEntry(ledger, gone))
+            apply(DebtLedger.deleteEntry(ledger, ledger.originOf(lunch.id)!!))
+            assertTrue(ledger.debts.isEmpty())
+            check(walletIs = 500.0, dormIs = 1000.0)
+        }
+    }
+
+    @Test
+    fun editingAnAddedExpenseChangesOnlyItsShare() {
+        val lunch = lunch()
+        val snacks = spend(100.0, lunch)
+        apply(DebtLedger.editEntry(ledger, snacks.copy(amount = 120.0, dateEpochDay = day - 3, note = "Merienda"), 9))
+        assertEquals(219.0, debt(lunch.id).totalAmount, 0.001)
+        assertEquals(day, debt(lunch.id).createdEpochDay)
+        assertEquals("Mcdo", debt(lunch.id).note)
+        // Paid from the wallet after all: nothing is owed for it.
+        val edited = ledger.transactions.first { it.id == snacks.id }
+        apply(DebtLedger.editEntry(ledger, edited.copy(accountId = wallet), 9))
+        assertEquals(99.0, debt(lunch.id).totalAmount, 0.001)
+        assertNull(ledger.transactions.first { it.id == snacks.id }.debtId)
+        check(walletIs = 380.0, dormIs = 901.0)
+    }
+
+    @Test
+    fun anAddedExpenseMovedToAnotherManagedAccountIsOwedThere() {
+        val club = 3L
+        ledger = ledger.copy(accounts = ledger.accounts + Account(id = club, name = "Club", balance = 100.0, isHeld = true, included = false))
+        val lunch = lunch()
+        val snacks = spend(40.0, lunch)
+        apply(DebtLedger.editEntry(ledger, snacks.copy(accountId = club), 9))
+        assertEquals(99.0, debt(lunch.id).totalAmount, 0.001)
+        val moved = ledger.debts.single { it.managedAccountId == club }
+        assertEquals("Club", moved.personName)
+        assertEquals(40.0, moved.totalAmount, 0.001)
+        assertEquals(moved.id, ledger.transactions.first { it.id == snacks.id }.debtId)
+    }
+
+    @Test
+    fun anExpenseAddedToBorrowedMoneyStaysApartFromIt() {
+        val debt = borrow(200.0, into = wallet, deduct = true)
+        val snacks = spend(50.0, debt)
+        check(walletIs = 700.0, dormIs = 750.0)
+        assertNull(ledger.originOf(debt.id))
+        // Borrowing more moves only what was borrowed.
+        val more = debt(debt.id).copy(totalAmount = 350.0)
+        apply(LedgerChange(debts = listOf(more)))
+        apply(DebtLedger.setBorrowed(ledger, more, wallet, deduct = true))
+        check(walletIs = 800.0, dormIs = 650.0)
+        // Undoing the transfer leaves the expense owed.
+        apply(DebtLedger.deleteTransfer(ledger, ledger.transfersOf(debt.id).single()))
+        assertEquals(50.0, debt(debt.id).totalAmount, 0.001)
+        assertEquals(debt.id, ledger.transactions.first { it.id == snacks.id }.debtId)
+        check(walletIs = 500.0, dormIs = 950.0)
+    }
+
+    @Test
+    fun deletingAnExpenseAddedToAnUnloggedDebtKeepsTheDebt() {
+        val debt = borrow(200.0, into = null, deduct = false)
+        val snacks = spend(50.0, debt)
+        assertEquals(250.0, debt(debt.id).totalAmount, 0.001)
+        apply(DebtLedger.deleteEntry(ledger, snacks))
+        assertEquals(200.0, debt(debt.id).totalAmount, 0.001)
+    }
 }

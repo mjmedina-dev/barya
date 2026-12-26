@@ -19,8 +19,8 @@ android {
         applicationId = "com.barya.tracker"
         minSdk = 26
         targetSdk = 36
-        versionCode = 14
-        versionName = "25.21.11.13"
+        versionCode = 15
+        versionName = "25.21.11.14"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Only the test copy can fill itself with sample entries.

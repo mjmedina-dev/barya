@@ -3,6 +3,7 @@ package com.dime.tracker.reminders
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.dime.tracker.data.AutoBackup
 import com.dime.tracker.data.DimeDatabase
 import com.dime.tracker.data.SettingsStore
 import com.dime.tracker.widgets.BaryaWidgetUpdater
@@ -33,10 +34,12 @@ class BaryaReminderReceiver : BroadcastReceiver() {
                         DimeDatabase.get(appContext).materializeDueRecurring(LocalDate.now())
                         BaryaWidgetUpdater.updateAllSync(appContext)
                         BaryaReminderScheduler.scheduleMidnight(appContext)
+                        AutoBackup.runIfDue(appContext)
                     }
 
                     BaryaReminderScheduler.ACTION_DAILY_DIGEST -> {
                         DimeDatabase.get(appContext).materializeDueRecurring(LocalDate.now())
+                        AutoBackup.runIfDue(appContext)
                         BaryaAlerts.checkBudgetThresholds(appContext)
                         BaryaAlerts.postDailyDigest(appContext)
                         BaryaAlerts.postBackupReminder(appContext)

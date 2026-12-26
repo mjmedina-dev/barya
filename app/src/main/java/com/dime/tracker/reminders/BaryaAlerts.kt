@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.dime.tracker.R
+import com.dime.tracker.data.AutoBackup
 import com.dime.tracker.data.DimeDatabase
 import com.dime.tracker.data.SettingsStore
 import com.dime.tracker.model.AppSettings
@@ -18,6 +19,7 @@ import com.dime.tracker.model.RepeatCycle
 import com.dime.tracker.model.Transaction
 import com.dime.tracker.model.TransactionType
 import java.time.LocalDate
+import java.time.ZoneId
 import kotlin.math.abs
 
 /** Builds and posts every notification the app shows. */
@@ -29,7 +31,9 @@ object BaryaAlerts {
     private const val ID_BILLS = 4401
     private const val ID_DEBTS = 4402
     private const val ID_BACKUP = 4403
-    private const val BACKUP_EVERY_MILLIS = 30L * 24 * 60 * 60 * 1000
+    private const val DAY_MILLIS = 24L * 60 * 60 * 1000
+    private const val WEEK_MILLIS = 7L * DAY_MILLIS
+    private const val BACKUP_EVERY_MILLIS = 30L * DAY_MILLIS
 
     // ------------------------------------------------------------- budget alerts
 
@@ -101,10 +105,26 @@ object BaryaAlerts {
         )
     }
 
-    /** Once a month at most: backups are made by hand, and everything is only on this phone. */
+    /** Once a month for manual backups, or once a week when automatic backup has been failing for over a day. */
     fun postBackupReminder(context: Context, nowMillis: Long = System.currentTimeMillis()) {
         if (!SettingsStore.load(context).backupReminder || !BaryaReminderScheduler.hasNotificationPermission(context)) return
         val prefs = SettingsStore.prefs(context)
+        val failedSince = AutoBackup.failedSince(context)
+        if (failedSince != null) {
+            if (nowMillis - failedSince >= DAY_MILLIS &&
+                nowMillis - prefs.getLong(AutoBackup.KEY_TOLD_AT, 0L) >= WEEK_MILLIS
+            ) {
+                prefs.edit().putLong(AutoBackup.KEY_TOLD_AT, nowMillis).apply()
+                post(
+                    context, BaryaReminderScheduler.CHANNEL_REMINDERS, ID_BACKUP,
+                    context.getString(R.string.auto_backup_failed_title),
+                    context.getString(R.string.auto_backup_failed_body),
+                    LaunchShortcutAction.OPEN_SETTINGS, requestCode = 4430
+                )
+            }
+            return
+        }
+        if (AutoBackup.state(context).isOn) return
         val last = maxOf(
             prefs.getLong(SettingsStore.KEY_LAST_BACKUP_AT, 0L), prefs.getLong(SettingsStore.KEY_BACKUP_REMINDED_AT, 0L)
         )
@@ -138,6 +158,21 @@ object BaryaAlerts {
         val debts = db.getAllDebts()
         val currency = settings.currency
 
+        val today = LocalDate.now()
+        val todayEpoch = today.toEpochDay()
+        val zone = ZoneId.systemDefault()
+        val dayStartMillis = today.atStartOfDay(zone).toInstant().toEpochMilli()
+        val nextDayStartMillis = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val loggedToday = transactions.count {
+            it.templateId == null && it.dateEpochDay == todayEpoch &&
+                it.createdAtMillis in dayStartMillis until nextDayStartMillis
+        }
+        val loggedLine = if (loggedToday == 0) {
+            context.getString(R.string.checkin_logged_none)
+        } else {
+            context.getString(R.string.checkin_logged_count, loggedToday)
+        }
+
         val (title, body, tapAction) = if (budgets.isEmpty()) {
             Triple(
                 context.getString(R.string.checkin_no_budget_title),
@@ -148,7 +183,7 @@ object BaryaAlerts {
             val primary = budgets.firstOrNull { it.id == settings.widgetBudgetId }
                 ?: budgets.firstOrNull { it.categoryId == null } ?: budgets.first()
             val status = DimeAnalytics.calculateBudgetStatus(
-                primary, transactions, categoriesById, LocalDate.now(), settings.startWeekOnMonday, debts,
+                primary, transactions, categoriesById, today, settings.startWeekOnMonday, debts,
                 settings.incomeAddsToBudget
             )
             val budgetName = status.category?.name ?: context.getString(R.string.budget_overall)
@@ -157,11 +192,20 @@ object BaryaAlerts {
                 context.getString(R.string.checkin_starts_body, budgetName, status.cycleStart.format(START_DATE))
             } else if (status.isOverBudget) {
                 context.getString(R.string.checkin_over_body, budgetName, rem, status.cycleRangeLabel)
+            } else if (primary.categoryId == null) {
+                val leftToday = DimeAnalytics.roundToCents(status.leftToday)
+                val todayText = if (leftToday < 0.0) {
+                    context.getString(R.string.checkin_over_today, DimeAnalytics.formatCurrency(abs(leftToday), currency))
+                } else {
+                    context.getString(R.string.checkin_left_today, DimeAnalytics.formatCurrency(leftToday, currency))
+                }
+                "$todayText. $loggedLine"
             } else {
                 context.getString(
                     R.string.checkin_left_body, rem, budgetName,
                     DimeAnalytics.formatCurrency(status.dailySafeAllowance, currency),
-                    status.daysRemainingInPeriod
+                    status.daysRemainingInPeriod,
+                    loggedLine
                 )
             }
             Triple(context.getString(R.string.checkin_title), msg, LaunchShortcutAction.OPEN_BUDGETS)

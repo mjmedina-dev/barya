@@ -9,9 +9,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.dime.tracker.MainActivity
 import com.dime.tracker.R
+import com.dime.tracker.data.AutoBackup
 import com.dime.tracker.data.SettingsStore
 import com.dime.tracker.model.AppSettings
 import com.dime.tracker.model.DimeAnalytics
@@ -22,9 +24,9 @@ import java.time.ZoneId
 /**
  * Owns every alarm the app sets:
  *  - [ACTION_FIRE_REMINDER]: the daily budget check-in (fixed or random time)
- *  - [ACTION_MIDNIGHT]: day rollover → generate recurring transactions, refresh widgets
+ *  - [ACTION_MIDNIGHT]: day rollover → generate recurring transactions, refresh widgets, automatic backup
  *  - [ACTION_DAILY_DIGEST]: 9:00 bill (recurring) and debt due-date reminders, budget alerts for bills
- *    logged overnight, and the monthly backup reminder
+ *    logged overnight, automatic backup, and the backup reminder
  */
 object BaryaReminderScheduler {
 
@@ -42,9 +44,10 @@ object BaryaReminderScheduler {
     private const val DIGEST_HOUR = 9
 
     fun hasNotificationPermission(context: Context): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
+        NotificationManagerCompat.from(context).areNotificationsEnabled() &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED)
 
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -117,7 +120,9 @@ object BaryaReminderScheduler {
         val appContext = context.applicationContext
         val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val pi = broadcast(appContext, ACTION_DAILY_DIGEST, REQ_DIGEST)
-        if (!settings.billReminders && !settings.debtReminders && !settings.budgetAlerts && !settings.backupReminder) {
+        if (!settings.billReminders && !settings.debtReminders && !settings.budgetAlerts &&
+            !settings.backupReminder && !AutoBackup.state(appContext).isOn
+        ) {
             alarmManager.cancel(pi)
             return
         }

@@ -61,11 +61,13 @@ Paths are under `app/src/main/java/com/dime/tracker/`.
 | Actions and screen state | `DimeViewModel.kt` |
 | Data types, money formatting, budgets, insights, repeating entries, CSV | `model/Models.kt` (`DimeAnalytics` holds the rules) |
 | Debts and the entries linked to them | `model/DebtLedger.kt` |
-| Tables, migrations, queries | `data/DimeDatabase.kt` |
+| Repeating series edits and hand-offs | `model/Series.kt` |
+| Tables, migrations (v17), queries | `data/DimeDatabase.kt` |
 | Saving and loading | `data/DimeRepository.kt` |
 | Accounts, goals, transfers (types) | `data/AccountsAndGoals.kt` |
 | Settings | `AppSettings` in `model/Models.kt`, saved by `data/SettingsStore.kt` |
-| Backup file | `data/BackupCodec.kt` |
+| Backup file (formats 1–4) | `data/BackupCodec.kt` |
+| Automatic daily backup (SAF folder) | `data/AutoBackup.kt` |
 | Themes, colours | `ui/theme/Theme.kt` |
 | Shared controls: sheets, menus, forms, dialogs, calendar | `ui/dime/` |
 | Number pad, amount text, cards, meters | `ui/components/CommonComponents.kt` |
@@ -84,8 +86,8 @@ Paths are under `app/src/main/java/com/dime/tracker/`.
 | Insights | `InsightsScreen.kt` | Spending charts and category shares by period |
 | Plan | `BudgetsScreen.kt` | Three parts: budgets, debts, goals. Also the budget and debt editors |
 | Goals (in Plan) | `GoalsSection.kt` | Savings targets, money in and out, history |
-| Accounts | `AccountsSection.kt` | Wallets, cards, banks, managed money, transfers |
-| Settings | `SettingsScreen.kt` | Theme, currency, lock, reminders, categories, backup, CSV, erase |
+| Accounts | `AccountsSection.kt`, `AccountPage.kt` | Wallets, cards, banks, managed money, account history, Match Balance, transfers |
+| Settings | `SettingsScreen.kt` | Theme, currency, lock, reminders, categories, automatic & manual backup, CSV, Advanced sub-page, erase |
 | Welcome | `WelcomeScreen.kt`, `WelcomePictures.kt`, `ThemePage.kt` | First launch: try it, pick a theme, set up accounts and categories |
 
 ## Money rules that must stay true
@@ -97,7 +99,10 @@ Paths are under `app/src/main/java/com/dime/tracker/`.
 - **Managed accounts** (`isHeld`) hold someone else's money. They stay out of the user's totals, budgets and insights unless included.
 - **Decide what counts as the user's own spending with `isOwnEntry` only.** It handles loans, hidden accounts, managed money and spending borrowed from a managed account. Don't write a second version.
 - **A debt and its entries change together** through `DebtLedger`, which returns a `LedgerChange` saved in one step. Never edit one without the other.
-- **System categories** (`DEBT`, `HELD`) are found by `systemKey`, not by name. They can be renamed.
+- **A debt can be made of several entries** (`DebtPart.ORIGIN`): what was borrowed, and expenses added to it from the same managed account. Use `Ledger.originOf` for the one it began with.
+- **Repeating debts and series:** only the newest debt of a repeating series holds `debt.repeat`; `DebtLedger.repeatsDue` materializes due repeating entries and debts together. A repeating "They Owe Me" debt (`inSeries = true`) counts as lent in budgets only when its `ORIGIN` entry was logged leaving. Editing or deleting a repeating entry goes through `Series` (`SeriesScope.THIS` / `LATER`).
+- **Payday & daily numbers:** `RepeatCycle.TWICE_MONTHLY` and `BudgetPeriod.TWICE_MONTHLY` run on two days 15 days apart (`1..15` and `+15`, clamped in short months). `BudgetStatus.scheduled` sets aside future entries, coming repeating charges and coming repeating loans; `dailySafeAllowance` and `leftToday` account for `scheduled`.
+- **System categories** (`DEBT`, `HELD`) are found by `systemKey`, not by name. They can be renamed. Non-system built-in categories can be edited or deleted (moving existing entries to another category of the same type).
 - **The PIN is stored only as a salted hash.** It is never in a backup.
 
 ## Recipes
@@ -125,7 +130,7 @@ Paths are under `app/src/main/java/com/dime/tracker/`.
 
 ## Tests
 
-`app/src/test/`: `DimeAnalyticsTest` (formatting, budgets, periods), `DebtLedgerTest`, `HeldAccountTest` (managed money), `MoneyFlowTest`, `TransfersGoalsAndDebtsTest`, `RepeatingAndForecastTest`, `AmountsAndAccountsTest`, `CoffeeReminderTest`. There are no screen tests, so check screens on a phone.
+`app/src/test/`: `DimeAnalyticsTest` (formatting, budgets, periods), `DebtLedgerTest`, `HeldAccountTest` (managed money), `MoneyFlowTest`, `TransfersGoalsAndDebtsTest`, `RepeatingAndForecastTest`, `AmountsAndAccountsTest`, `CoffeeReminderTest`, `SeriesTest`, `RepeatingDebtTest`, `LeftToSpendTest`, `UsualEntriesTest`. There are no screen tests, so check screens on a phone.
 
 ## Before saying it's done
 

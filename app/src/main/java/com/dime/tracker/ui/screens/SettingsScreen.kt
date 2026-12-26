@@ -1,10 +1,16 @@
 package com.dime.tracker.ui.screens
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -37,6 +43,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 
 import androidx.compose.material3.Icon
@@ -49,6 +56,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,16 +66,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.dime.tracker.R
+import com.dime.tracker.data.AutoBackupState
 import com.dime.tracker.model.AppFontChoice
 import com.dime.tracker.model.AppSettings
 import com.dime.tracker.model.Category
@@ -102,12 +118,18 @@ import com.dime.tracker.ui.theme.LocalReducedMotion
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class SettingsSubPage {
     ROOT,
-    CATEGORIES
+    CATEGORIES,
+    ADVANCED
 }
+
+/** Asked for by the "Notifications Are Off" row rather than by one of the reminder switches. */
+private const val TURN_ON_NOTIFICATIONS = "turnOn"
 
 @Composable
 fun SettingsScreen(
@@ -117,7 +139,8 @@ fun SettingsScreen(
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onAddCategory: (Category) -> Unit,
     onUpdateCategory: (Category) -> Unit = {},
-    onDeleteCategory: (Long, ((Boolean) -> Unit)?) -> Unit,
+    /** Deletes a category, moving its entries to another one (null: it has none). [onResult]: whether it was deleted. */
+    onDeleteCategory: (categoryId: Long, moveToId: Long?, onResult: (Boolean) -> Unit) -> Unit,
     onResetAllData: () -> Unit,
     modifier: Modifier = Modifier,
     biometricAvailable: Boolean = false,
@@ -128,7 +151,12 @@ fun SettingsScreen(
     /** When a backup was last saved (millis), or 0. */
     lastBackupAt: Long = 0L,
     /** Test copy only: fills the app with sample entries, accounts and managed money. Null hides the row. */
-    onLoadSampleData: (() -> Unit)? = null
+    onLoadSampleData: (() -> Unit)? = null,
+    /** How many entries each category has, by its id. */
+    categoryUse: Map<Long, Int> = emptyMap(),
+    autoBackup: AutoBackupState = AutoBackupState(),
+    onChooseBackupFolder: () -> Unit = {},
+    onTurnOffAutoBackup: () -> Unit = {}
 ) {
     var currentPage by rememberSaveable { mutableStateOf(SettingsSubPage.ROOT) }
     var showAutoLockDialog by rememberSaveable { mutableStateOf(false) }
@@ -150,18 +178,34 @@ fun SettingsScreen(
     var showReminderDialog by rememberSaveable { mutableStateOf(false) }
     var showWeekStartDialog by rememberSaveable { mutableStateOf(false) }
     var showLicensesDialog by rememberSaveable { mutableStateOf(false) }
-    var categoryDeleteError by rememberSaveable { mutableStateOf<String?>(null) }
+    var categoryNotDeleted by rememberSaveable { mutableStateOf<String?>(null) }
+    var showAutoBackupDialog by rememberSaveable { mutableStateOf(false) }
 
     val colors = BaryaTheme.colors
     val reduceMotion = LocalReducedMotion.current
-    // Kept here, so coming back from Categories returns to the same place.
+    // Kept here, so coming back from Categories or Advanced returns to the same place.
     val rootScroll = rememberLazyListState()
     val context = LocalContext.current
+    val activity = LocalActivity.current
     var pendingPermissionKey by rememberSaveable { mutableStateOf<String?>(null) }
+    // Read again on every return: they may have been turned on or off in the phone's settings.
+    var notificationsOn by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        notificationsOn = NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
+    // Android asks until it's refused twice. This is true after the first refusal only, so when it's false both before and
+    // after asking, nothing was refused just now: Android no longer asks, or the question was left unanswered.
+    fun refusedOnce() = activity != null &&
+        ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.POST_NOTIFICATIONS)
+    var refusedBefore by rememberSaveable { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (!granted) {
+        notificationsOn = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        if (!granted && !refusedBefore && !refusedOnce()) {
+            // A switch stays on: the row at the top of its group says what's missing, and leads to the phone's settings.
+            if (pendingPermissionKey == TURN_ON_NOTIFICATIONS) openNotificationSettings(context)
+        } else if (!granted) {
             when (pendingPermissionKey) {
                 "reminder" -> onUpdateSettings { it.copy(reminderEnabled = false) }
                 "budgetAlerts" -> onUpdateSettings { it.copy(budgetAlerts = false) }
@@ -173,14 +217,20 @@ fun SettingsScreen(
         pendingPermissionKey = null
     }
 
-    fun requestNotificationsIfNeeded(revertKey: String) {
+    /** Whether there was a permission to ask for. */
+    fun requestNotificationsIfNeeded(key: String): Boolean {
         BaryaReminderScheduler.ensureChannels(context)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !BaryaReminderScheduler.hasNotificationPermission(context)
-        ) {
-            pendingPermissionKey = revertKey
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            BaryaReminderScheduler.hasNotificationPermission(context)
+        ) return false
+        pendingPermissionKey = key
+        refusedBefore = refusedOnce()
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        return true
+    }
+
+    fun turnOnNotifications() {
+        if (!requestNotificationsIfNeeded(TURN_ON_NOTIFICATIONS)) openNotificationSettings(context)
     }
 
     fun toggleReminder(enabled: Boolean) {
@@ -226,23 +276,25 @@ fun SettingsScreen(
                 categoryCount = categories.size,
                 onOpenCurrency = { showCurrencyDialog = true },
                 onOpenCategories = { currentPage = SettingsSubPage.CATEGORIES },
+                onOpenAdvanced = { currentPage = SettingsSubPage.ADVANCED },
                 onOpenTheme = { showThemeDialog = true },
-                onOpenNumberEntry = { showNumberEntryDialog = true },
-                onOpenFont = { showFontDialog = true },
-                onOpenWeekStart = { showWeekStartDialog = true },
-                onOpenWidgetStyle = { showWidgetStyleDialog = true },
                 onOpenLicenses = { showLicensesDialog = true },
                 onBuyCoffee = onBuyCoffee,
                 onOpenPasscode = { showPasscodeDialog = true },
                 onOpenResetConfirm = { showResetConfirm = true },
+                notificationsOn = notificationsOn,
+                onTurnOnNotifications = ::turnOnNotifications,
                 onToggleReminder = ::toggleReminder,
                 onOpenReminderTime = { showReminderDialog = true },
                 onUpdateSettings = onUpdateSettings,
                 onToggleNotificationSetting = ::toggleNotificationSetting,
                 biometricAvailable = biometricAvailable,
                 onOpenAutoLock = { showAutoLockDialog = true },
-                lastBackupAt = lastBackupAt,
+                // An automatic copy is a backup too.
+                lastBackupAt = maxOf(lastBackupAt, autoBackup.lastAtMillis),
                 onExportBackup = onExportBackup,
+                autoBackup = autoBackup,
+                onOpenAutoBackup = { showAutoBackupDialog = true },
                 onExportSpreadsheet = onExportSpreadsheet,
                 hasEntries = transactionCount > 0,
                 onRestoreBackup = { showRestoreConfirm = true },
@@ -257,6 +309,16 @@ fun SettingsScreen(
                 onOpenNewCategory = { showNewCategoryDialog = true },
                 onEditCategory = { editingCategory = it },
                 onDeleteCategory = { deletingCategory = it }
+            )
+
+            SettingsSubPage.ADVANCED -> SettingsAdvancedSubPage(
+                settings = settings,
+                onBack = { currentPage = SettingsSubPage.ROOT },
+                onOpenFont = { showFontDialog = true },
+                onOpenWeekStart = { showWeekStartDialog = true },
+                onOpenNumberEntry = { showNumberEntryDialog = true },
+                onOpenWidgetStyle = { showWidgetStyleDialog = true },
+                onUpdateSettings = onUpdateSettings
             )
         }
     }
@@ -328,129 +390,23 @@ fun SettingsScreen(
     }
 
     if (showPasscodeDialog) {
-        var verifiedCurrent by rememberSaveable { mutableStateOf(!settings.hasPasscode) }
-        var currentPin by remember { mutableStateOf("") }
-        var currentPinError by remember { mutableStateOf(false) }
-        var pin by remember { mutableStateOf("") }
-        // Hashing/verifying is slow on purpose (key stretching), so it runs off the main thread.
-        var savingPin by remember { mutableStateOf(false) }
-        val pinScope = androidx.compose.runtime.rememberCoroutineScope()
-        DimeAlertDialog(
-            onDismissRequest = { showPasscodeDialog = false },
-            containerColor = colors.primaryBackground,
-            shape = RoundedCornerShape(22.dp),
-            title = {
-                Text(
-                    text = when {
-                        !settings.hasPasscode -> "Set 4-Digit PIN"
-                        !verifiedCurrent -> "Verify Current PIN"
-                        else -> "Update or Remove PIN"
-                    },
-                    color = colors.primaryText
-                )
-            },
-            text = {
-                Column(verticalArrangement = com.dime.tracker.ui.dime.FormSpacing) {
-                    if (!verifiedCurrent) {
-                        Text(
-                            text = if (currentPinError) "Incorrect PIN. Try again." else "Enter your current 4-digit PIN to change or turn off App Lock.",
-                            style = appFont(15, FontWeight.Medium),
-                            color = if (currentPinError) colors.alertRed else colors.subtitleText
-                        )
-                        DimeTextField(
-                            value = currentPin,
-                            onValueChange = {
-                                if (it.length <= 4 && it.all(Char::isDigit)) {
-                                    currentPin = it
-                                    currentPinError = false
-                                }
-                            },
-                            label = { Text("Current 4-Digit PIN") },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    } else {
-                        Text(
-                            text = "Protect your logs, budgets, and debts when opening Barya.",
-                            style = appFont(15, FontWeight.Medium),
-                            color = colors.subtitleText
-                        )
-                        DimeTextField(
-                            value = pin,
-                            onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) pin = it },
-                            label = { Text("4-Digit PIN") },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        if (settings.passcode.isNotEmpty()) {
-                            DimeTextButton(
-                                onClick = {
-                                    com.dime.tracker.data.SettingsStore.prefs(context).edit()
-                                        .remove(com.dime.tracker.data.SettingsStore.KEY_PIN_FAILED_ATTEMPTS)
-                                        .remove(com.dime.tracker.data.SettingsStore.KEY_PIN_LOCKOUT_UNTIL)
-                                        .apply()
-                                    onUpdateSettings { it.copy(passcode = "", biometricUnlock = false) }
-                                    showPasscodeDialog = false
-                                }
-                            ) {
-                                Text("Turn Off PIN", color = colors.alertRed)
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                if (!verifiedCurrent) {
-                    DimeTextButton(
-                        primary = true,
-                        enabled = currentPin.length == 4 && !savingPin,
-                        onClick = {
-                            savingPin = true
-                            val typed = currentPin
-                            val stored = settings.passcode
-                            pinScope.launch {
-                                val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                                    PinHasher.verify(typed, stored)
-                                }
-                                savingPin = false
-                                if (ok) {
-                                    verifiedCurrent = true
-                                    currentPin = ""
-                                } else {
-                                    currentPinError = true
-                                    currentPin = ""
-                                }
-                            }
-                        }
-                    ) {
-                        Text(if (savingPin) "Checking…" else "Continue")
-                    }
-                } else {
-                    DimeTextButton(
-                        primary = true,
-                        enabled = pin.length == 4 && !savingPin,
-                        onClick = {
-                            savingPin = true
-                            val typed = pin
-                            pinScope.launch {
-                                val hashed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { PinHasher.hash(typed) }
-                                onUpdateSettings { it.copy(passcode = hashed) }
-                                showPasscodeDialog = false
-                            }
-                        }
-                    ) {
-                        Text(if (savingPin) "Saving…" else "Save PIN")
-                    }
-                }
-            },
-            dismissButton = {
-                DimeTextButton(onClick = { showPasscodeDialog = false }) {
-                    Text("Cancel", color = colors.primaryText)
-                }
+        PinDialog(
+            title = if (settings.hasPasscode) "Update or Remove PIN" else "Set 4-Digit PIN",
+            message = "Protect your logs, budgets, and debts when opening Barya.",
+            saveLabel = "Save PIN",
+            current = settings.passcode,
+            onDismiss = { showPasscodeDialog = false },
+            onTurnOff = if (!settings.hasPasscode) null else ({
+                com.dime.tracker.data.SettingsStore.prefs(context).edit()
+                    .remove(com.dime.tracker.data.SettingsStore.KEY_PIN_FAILED_ATTEMPTS)
+                    .remove(com.dime.tracker.data.SettingsStore.KEY_PIN_LOCKOUT_UNTIL)
+                    .apply()
+                onUpdateSettings { it.copy(passcode = "", biometricUnlock = false) }
+                showPasscodeDialog = false
+            }),
+            onSave = { hashed ->
+                onUpdateSettings { it.copy(passcode = hashed) }
+                showPasscodeDialog = false
             }
         )
     }
@@ -514,31 +470,24 @@ fun SettingsScreen(
     }
 
     deletingCategory?.let { cat ->
-        com.dime.tracker.ui.dime.DeleteDialog(
-            title = "Delete Category?",
-            message = "\"${cat.name}\" will be removed. This can't be undone.",
+        DeleteCategoryDialog(
+            category = cat,
+            entries = categoryUse[cat.id] ?: 0,
+            others = categories.filter { it.type == cat.type && it.systemKey == null && it.id != cat.id },
             onDismiss = { deletingCategory = null },
-            onDelete = {
+            onDelete = { moveToId ->
                 deletingCategory = null
-                onDeleteCategory(cat.id) { deleted ->
-                    if (!deleted) categoryDeleteError = "'${cat.name}' cannot be deleted because it is used by existing transactions."
-                }
+                onDeleteCategory(cat.id, moveToId) { deleted -> if (!deleted) categoryNotDeleted = cat.name }
             }
         )
     }
 
-    if (categoryDeleteError != null) {
+    categoryNotDeleted?.let { name ->
         DimeAlertDialog(
-            onDismissRequest = { categoryDeleteError = null },
-            containerColor = colors.primaryBackground,
-            shape = RoundedCornerShape(22.dp),
-            title = { Text("Category in Use", color = colors.primaryText) },
-            text = { Text(categoryDeleteError!!, color = colors.subtitleText) },
-            confirmButton = {
-                DimeTextButton(onClick = { categoryDeleteError = null }) {
-                    Text("OK")
-                }
-            }
+            onDismissRequest = { categoryNotDeleted = null },
+            title = { Text("Category Not Deleted") },
+            text = { Text("\"$name\" couldn't be deleted, and nothing was changed. Try again.") },
+            confirmButton = { DimeTextButton(onClick = { categoryNotDeleted = null }) { Text("OK") } }
         )
     }
 
@@ -573,6 +522,21 @@ fun SettingsScreen(
             selected = settings.widgetStyle,
             onSelect = { style -> onUpdateSettings { it.copy(widgetStyle = style) } },
             onDismiss = { showWidgetStyleDialog = false }
+        )
+    }
+
+    if (showAutoBackupDialog) {
+        AutoBackupDialog(
+            state = autoBackup,
+            onDismiss = { showAutoBackupDialog = false },
+            onChooseFolder = {
+                showAutoBackupDialog = false
+                onChooseBackupFolder()
+            },
+            onTurnOff = {
+                showAutoBackupDialog = false
+                onTurnOffAutoBackup()
+            }
         )
     }
 
@@ -659,12 +623,228 @@ private val AUTO_LOCK_OPTIONS = listOf(
 private fun autoLockLabel(seconds: Int): String =
     AUTO_LOCK_OPTIONS.firstOrNull { it.first == seconds }?.second ?: "After ${seconds}s"
 
+/** The app's own page in the phone's settings, where its notifications are turned on. */
+private fun openNotificationSettings(context: Context) {
+    val page = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+    runCatching { context.startActivity(page) }.onFailure {
+        // Not every phone has that page; all have the one about the app.
+        val app = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+        runCatching { context.startActivity(app) }
+    }
+}
+
+/**
+ * Sets a 4-digit PIN; when there is one already ([current], its hash), it's asked for first and can be turned off.
+ * A new PIN is typed twice: it's hidden and can't be reset, so one slip would lock the user out for good.
+ */
+@Composable
+internal fun PinDialog(
+    title: String,
+    message: String,
+    saveLabel: String,
+    onDismiss: () -> Unit,
+    onSave: (hashed: String) -> Unit,
+    current: String = "",
+    onTurnOff: (() -> Unit)? = null
+) {
+    val colors = BaryaTheme.colors
+    var verified by rememberSaveable { mutableStateOf(current.isEmpty()) }
+    // The new PIN, typed once so far. Like [typed], it's never saved with the screen.
+    var chosen by remember { mutableStateOf<String?>(null) }
+    var typed by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    // Hashing and checking are slow on purpose (key stretching), so they run off the main thread.
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun next() {
+        if (typed.length < 4 || busy) return
+        val pin = typed
+        when {
+            !verified -> {
+                busy = true
+                scope.launch {
+                    verified = withContext(Dispatchers.Default) { PinHasher.verify(pin, current) }
+                    error = if (verified) null else "Incorrect PIN. Try again."
+                    typed = ""
+                    busy = false
+                }
+            }
+            chosen == null -> {
+                chosen = pin
+                error = null
+                typed = ""
+            }
+            chosen != pin -> {
+                // Either one may be the slip, so both are typed again.
+                chosen = null
+                error = "The PINs don't match. Try again."
+                typed = ""
+            }
+            else -> {
+                busy = true
+                scope.launch {
+                    try {
+                        onSave(withContext(Dispatchers.Default) { PinHasher.hash(pin) })
+                    } finally {
+                        busy = false
+                    }
+                }
+            }
+        }
+    }
+
+    DimeAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (!verified) "Verify Current PIN" else if (chosen == null) title else "Confirm PIN") },
+        text = {
+            // Scrolls when the keyboard leaves too little room.
+            Column(verticalArrangement = com.dime.tracker.ui.dime.FormSpacing, modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    text = error ?: when {
+                        !verified -> "Enter your current 4-digit PIN to change or turn off App Lock."
+                        chosen == null -> message
+                        else -> "Enter the same PIN again."
+                    },
+                    style = appFont(15, FontWeight.Medium),
+                    color = if (error != null) colors.alertRed else colors.subtitleText,
+                    // The field empties at each step: a screen reader says why.
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                )
+                // The same field at every step, so the keyboard stays up.
+                DimeTextField(
+                    value = typed,
+                    onValueChange = { if (!busy && it.length <= 4 && it.all(Char::isDigit)) typed = it },
+                    label = { Text(if (!verified) "Current 4-Digit PIN" else if (chosen == null) "New PIN" else "Confirm PIN") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { if (typed.length == 4) next() else defaultKeyboardAction(ImeAction.Done) }),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (verified) Text(
+                    text = "A forgotten PIN can't be recovered or reset.",
+                    style = appFont(15, FontWeight.SemiBold),
+                    color = colors.primaryText
+                )
+                if (verified && chosen == null && onTurnOff != null) {
+                    DimeTextButton(onClick = onTurnOff) { Text("Turn Off PIN", color = colors.alertRed) }
+                }
+            }
+        },
+        confirmButton = {
+            DimeTextButton(enabled = typed.length == 4 && !busy, onClick = ::next) {
+                Text(
+                    when {
+                        !verified -> if (busy) "Checking…" else "Continue"
+                        chosen == null -> "Continue"
+                        else -> if (busy) "Saving…" else saveLabel
+                    }
+                )
+            }
+        },
+        dismissButton = { DimeTextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+/** Asks before deleting [category], and which of the [others] its [entries] go to: an entry always has a category. */
+@Composable
+private fun DeleteCategoryDialog(
+    category: Category,
+    entries: Int,
+    others: List<Category>,
+    onDismiss: () -> Unit,
+    onDelete: (moveToId: Long?) -> Unit
+) {
+    if (others.isEmpty()) {
+        DimeAlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Last Category") },
+            text = {
+                Text("\"${category.name}\" can't be deleted. It's the only ${category.type.label.lowercase()} category left, and every entry needs one. Add another first.")
+            },
+            confirmButton = { DimeTextButton(onClick = onDismiss) { Text("OK") } }
+        )
+        return
+    }
+    val message = "\"${category.name}\" will be deleted, along with any budget set for it. This can't be undone."
+    if (entries == 0) {
+        com.dime.tracker.ui.dime.DeleteDialog("Delete Category?", message, onDismiss, onDelete = { onDelete(null) })
+        return
+    }
+    val colors = BaryaTheme.colors
+    // Nothing is picked at first, so the entries never go somewhere the user didn't choose.
+    var moveTo by remember { mutableStateOf<Long?>(null) }
+    DimeAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete Category?") },
+        text = {
+            Column(verticalArrangement = com.dime.tracker.ui.dime.FormSpacing, modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(message)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Move $entries ${if (entries == 1) "entry" else "entries"} to…",
+                        style = appFont(15, FontWeight.SemiBold),
+                        color = colors.primaryText,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp).semantics { heading() }
+                    )
+                    others.forEach { other ->
+                        com.dime.tracker.ui.dime.ChoiceRow("${other.emoji} ${other.name}", selected = other.id == moveTo, onClick = { moveTo = other.id })
+                    }
+                }
+            }
+        },
+        dismissButton = { DimeTextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = {
+            DimeTextButton(
+                enabled = moveTo != null,
+                onClick = { onDelete(moveTo) },
+                colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = colors.alertRed)
+            ) { Text("Delete") }
+        }
+    )
+}
+
+/** What automatic backups are, and choosing their folder; once on, where they go and turning them off. */
+@Composable
+private fun AutoBackupDialog(state: AutoBackupState, onDismiss: () -> Unit, onChooseFolder: () -> Unit, onTurnOff: () -> Unit) {
+    val colors = BaryaTheme.colors
+    DimeAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Automatic Backup") },
+        text = {
+            Column(verticalArrangement = com.dime.tracker.ui.dime.FormSpacing, modifier = Modifier.verticalScroll(rememberScrollState())) {
+                if (state.failed) Text(AUTO_BACKUP_FAILED, style = appFont(15, FontWeight.Medium), color = colors.alertRed)
+                if (state.isOn) com.dime.tracker.ui.dime.FormCard {
+                    SettingsInfoRow(R.drawable.ic_sf_tray, colors.badgeBlue, "Folder", state.folderName ?: "Chosen")
+                    SettingsHairline()
+                    SettingsInfoRow(R.drawable.ic_sf_calendar, colors.badgeMint, "Last Saved", lastBackupLabel(state.lastAtMillis))
+                }
+                Text(
+                    text = (if (state.isOn) "Saves a copy once a day when something changed." else "Saves a copy to a folder you choose, once a day when something changed.") +
+                        " The last 7 are kept. The copies stay on this phone, so also keep one somewhere else from time to time.",
+                    style = appFont(15, FontWeight.Medium),
+                    color = colors.subtitleText
+                )
+                if (state.isOn) DimeTextButton(onClick = onTurnOff) { Text("Turn Off", color = colors.alertRed) }
+            }
+        },
+        // Alone on its line: beside another button the label doesn't fit a narrow phone.
+        confirmButton = { DimeTextButton(onClick = onChooseFolder) { Text(if (state.isOn) "Change Folder" else "Choose Folder") } }
+    )
+}
+
+private const val AUTO_BACKUP_FAILED = "Couldn't save. Choose the folder again."
+
 /** Every currency, the chosen one first, to search by name or code. */
 @Composable
 private fun CurrencyDialog(selected: String, onSelect: (String) -> Unit, onDismiss: () -> Unit) {
     var query by remember { mutableStateOf("") }
-    val all = remember { CurrencyOption.entries.sortedByDescending { it.code == selected } }
-    val shown = all.filter { query.isBlank() || it.code.contains(query.trim(), true) || it.displayName.contains(query.trim(), true) }
+    val all = remember(selected) { CurrencyOption.entries.sortedByDescending { it.code == selected } }
+    val shown = remember(all, query) {
+        val q = query.trim()
+        if (q.isEmpty()) all else all.filter { it.code.contains(q, true) || it.displayName.contains(q, true) }
+    }
     DimeAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Currency") },
@@ -679,7 +859,7 @@ private fun CurrencyDialog(selected: String, onSelect: (String) -> Unit, onDismi
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.fillMaxWidth().height((androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.5f).dp)
                 ) {
-                    items(shown.size, key = { shown[it].code }) { i ->
+                    items(shown.size, key = { shown[it].code }, contentType = { "currency_row" }) { i ->
                         val c = shown[i]
                         com.dime.tracker.ui.dime.ChoiceRow(
                             c.displayName, selected = c.code == selected, onClick = { onSelect(c.code); onDismiss() },
@@ -808,15 +988,14 @@ private fun SettingsRootContent(
     categoryCount: Int,
     onOpenCurrency: () -> Unit,
     onOpenCategories: () -> Unit,
+    onOpenAdvanced: () -> Unit,
     onOpenTheme: () -> Unit,
-    onOpenNumberEntry: () -> Unit,
-    onOpenFont: () -> Unit,
-    onOpenWeekStart: () -> Unit,
-    onOpenWidgetStyle: () -> Unit,
     onOpenLicenses: () -> Unit,
     onBuyCoffee: () -> Unit,
     onOpenPasscode: () -> Unit,
     onOpenResetConfirm: () -> Unit,
+    notificationsOn: Boolean,
+    onTurnOnNotifications: () -> Unit,
     onToggleReminder: (Boolean) -> Unit,
     onOpenReminderTime: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
@@ -825,6 +1004,8 @@ private fun SettingsRootContent(
     onOpenAutoLock: () -> Unit,
     lastBackupAt: Long,
     onExportBackup: () -> Unit,
+    autoBackup: AutoBackupState,
+    onOpenAutoBackup: () -> Unit,
     onExportSpreadsheet: () -> Unit,
     hasEntries: Boolean,
     onRestoreBackup: () -> Unit,
@@ -870,42 +1051,7 @@ private fun SettingsRootContent(
                 SettingsHairline()
                 SettingsLinkRow(R.drawable.ic_sf_theme, colors.badgeIndigo, "Theme", settings.themeMode.label, onClick = onOpenTheme)
                 SettingsHairline()
-                SettingsLinkRow(R.drawable.ic_sf_font, colors.badgeMagenta, "Font", settings.appFont.shortLabel, onClick = onOpenFont)
-                SettingsHairline()
-                SettingsLinkRow(
-                    R.drawable.ic_calendar, colors.badgeApricot, "First Day of Week",
-                    if (settings.startWeekOnMonday) "Monday" else "Sunday",
-                    onClick = onOpenWeekStart
-                )
-                SettingsHairline()
-                SettingsSwitchRow(R.drawable.ic_sf_haptics, colors.badgeCoral, "Haptic Feedback", settings.hapticsEnabled) { on ->
-                    onUpdateSettings { it.copy(hapticsEnabled = on) }
-                }
-            }
-        }
-
-        item(key = "section_entries") {
-            SettingsSection(
-                "Entries",
-                "Income Raises Budget adds the income you receive to your overall budget."
-            ) {
-                SettingsLinkRow(R.drawable.ic_sf_keyboard, colors.badgeSalmon, "Number Keypad", settings.numberEntryMode.shortLabel, onClick = onOpenNumberEntry)
-                SettingsHairline()
-                SettingsSwitchRow(R.drawable.ic_sf_calculator, colors.badgeBlue, "Calculator in Keypad", settings.showCalculator) { on ->
-                    onUpdateSettings { it.copy(showCalculator = on) }
-                }
-                SettingsHairline()
-                SettingsSwitchRow(R.drawable.ic_sf_plusminus, colors.badgeCoral, "Show +/- Signs", settings.showPlusMinusSign) { on ->
-                    onUpdateSettings { it.copy(showPlusMinusSign = on) }
-                }
-                SettingsHairline()
-                SettingsSwitchRow(R.drawable.ic_sf_sun, colors.badgeOcean, "Show Upcoming Entries", settings.showUpcomingLogs) { on ->
-                    onUpdateSettings { it.copy(showUpcomingLogs = on) }
-                }
-                SettingsHairline()
-                SettingsSwitchRow(R.drawable.ic_dime_budget, colors.badgeLeaf, "Income Raises Budget", settings.incomeAddsToBudget) { on ->
-                    onUpdateSettings { it.copy(incomeAddsToBudget = on) }
-                }
+                SettingsLinkRow(R.drawable.tab_settings, colors.badgePeriwinkle, "Advanced", onClick = onOpenAdvanced)
             }
         }
 
@@ -914,6 +1060,11 @@ private fun SettingsRootContent(
                 "Reminders",
                 "Budget Alerts come at 50%, 80% and 100% of a budget. Bill Reminders come the day before a bill is due."
             ) {
+                val wanted = with(settings) { reminderEnabled || budgetAlerts || billReminders || debtReminders || backupReminder }
+                if (wanted && !notificationsOn) {
+                    SettingsLinkRow(R.drawable.ic_sf_xmark_circle_fill, colors.alertRed, "Notifications Are Off", "Turn On", onClick = onTurnOnNotifications)
+                    SettingsHairline()
+                }
                 SettingsSwitchRow(R.drawable.ic_sf_bell, colors.badgeSalmon, "Daily Reminder", settings.reminderEnabled, onToggleReminder)
                 SettingsHairline()
                 SettingsLinkRow(
@@ -943,8 +1094,6 @@ private fun SettingsRootContent(
 
         item(key = "section_widgets") {
             SettingsSection("Widgets") {
-                SettingsLinkRow(R.drawable.ic_sf_circle_grid_2x2_fill, colors.badgeOcean, "Style", settings.widgetStyle.label, onClick = onOpenWidgetStyle)
-                SettingsHairline()
                 SettingsSwitchRow(R.drawable.ic_sf_eye_slash, colors.badgeDustyRose, "Hide Amounts", settings.hideWidgetAmounts) { on ->
                     onUpdateSettings { it.copy(hideWidgetAmounts = on) }
                 }
@@ -973,6 +1122,13 @@ private fun SettingsRootContent(
                 "A backup is one file with your entries, budgets, debts, accounts and goals. Restoring one replaces everything now in Barya."
             ) {
                 SettingsLinkRow(R.drawable.ic_sf_tray, colors.badgeBlue, "Back Up", lastBackupLabel(lastBackupAt), onClick = onExportBackup)
+                SettingsHairline()
+                if (autoBackup.failed) SettingsProblemRow(R.drawable.ic_sf_repeat, colors.badgeApricot, "Automatic Backup", AUTO_BACKUP_FAILED, onOpenAutoBackup)
+                else SettingsLinkRow(
+                    R.drawable.ic_sf_repeat, colors.badgeApricot, "Automatic Backup",
+                    if (autoBackup.isOn) autoBackup.folderName ?: "On" else "Off",
+                    onClick = onOpenAutoBackup
+                )
                 SettingsHairline()
                 SettingsLinkRow(R.drawable.ic_sf_arrow_up, colors.badgeIndigo, "Restore From Backup", onClick = onRestoreBackup)
                 SettingsHairline()
@@ -1012,6 +1168,104 @@ private fun SettingsRootContent(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
             )
+        }
+    }
+}
+
+/** A row that opens something, like [SettingsLinkRow], with what went wrong under its title. */
+@Composable
+private fun SettingsProblemRow(@DrawableRes icon: Int, color: Color, title: String, problem: String, onClick: () -> Unit) {
+    val colors = BaryaTheme.colors
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp)
+    ) {
+        Box(Modifier.size(30.dp).background(color, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+            Icon(painterResource(icon), null, tint = Color.White, modifier = Modifier.size(18.dp))
+        }
+        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+            Text(title, style = appFont(17), color = colors.primaryText)
+            Text(problem, style = appFont(15), color = colors.alertRed)
+        }
+        Icon(painterResource(R.drawable.ic_sf_chevron_right), null, tint = colors.darkIcon.copy(alpha = 0.6f), modifier = Modifier.size(8.dp, 14.dp))
+    }
+}
+
+/** What is set once and seldom again, kept off the main list. */
+@Composable
+private fun SettingsAdvancedSubPage(
+    settings: AppSettings,
+    onBack: () -> Unit,
+    onOpenFont: () -> Unit,
+    onOpenWeekStart: () -> Unit,
+    onOpenNumberEntry: () -> Unit,
+    onOpenWidgetStyle: () -> Unit,
+    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit
+) {
+    val colors = BaryaTheme.colors
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 16.dp,
+            bottom = com.dime.tracker.ui.dime.tabBarClearance()
+        ),
+        verticalArrangement = Arrangement.spacedBy(28.dp)
+    ) {
+        item(key = "advanced_header") { SettingsSubPageHeader(title = "Advanced", onBack = onBack) }
+
+        item(key = "advanced_general") {
+            SettingsSection("General") {
+                SettingsLinkRow(R.drawable.ic_sf_font, colors.badgeMagenta, "Font", settings.appFont.shortLabel, onClick = onOpenFont)
+                SettingsHairline()
+                SettingsLinkRow(
+                    R.drawable.ic_calendar, colors.badgeApricot, "First Day of Week",
+                    if (settings.startWeekOnMonday) "Monday" else "Sunday",
+                    onClick = onOpenWeekStart
+                )
+                SettingsHairline()
+                SettingsSwitchRow(R.drawable.ic_sf_haptics, colors.badgeCoral, "Haptic Feedback", settings.hapticsEnabled) { on ->
+                    onUpdateSettings { it.copy(hapticsEnabled = on) }
+                }
+            }
+        }
+
+        item(key = "advanced_entries") {
+            SettingsSection(
+                "Entries",
+                "Income Raises Budget adds the income you receive to your overall budget."
+            ) {
+                SettingsLinkRow(R.drawable.ic_sf_keyboard, colors.badgeSalmon, "Number Keypad", settings.numberEntryMode.shortLabel, onClick = onOpenNumberEntry)
+                SettingsHairline()
+                SettingsSwitchRow(R.drawable.ic_sf_calculator, colors.badgeBlue, "Calculator in Keypad", settings.showCalculator) { on ->
+                    onUpdateSettings { it.copy(showCalculator = on) }
+                }
+                SettingsHairline()
+                SettingsSwitchRow(R.drawable.ic_sf_plusminus, colors.badgeCoral, "Show +/- Signs", settings.showPlusMinusSign) { on ->
+                    onUpdateSettings { it.copy(showPlusMinusSign = on) }
+                }
+                SettingsHairline()
+                SettingsSwitchRow(R.drawable.ic_sf_sun, colors.badgeOcean, "Show Upcoming Entries", settings.showUpcomingLogs) { on ->
+                    onUpdateSettings { it.copy(showUpcomingLogs = on) }
+                }
+                SettingsHairline()
+                SettingsSwitchRow(R.drawable.ic_dime_budget, colors.badgeLeaf, "Income Raises Budget", settings.incomeAddsToBudget) { on ->
+                    onUpdateSettings { it.copy(incomeAddsToBudget = on) }
+                }
+            }
+        }
+
+        item(key = "advanced_widgets") {
+            SettingsSection("Widgets") {
+                SettingsLinkRow(R.drawable.ic_sf_circle_grid_2x2_fill, colors.badgeOcean, "Style", settings.widgetStyle.label, onClick = onOpenWidgetStyle)
+            }
         }
     }
 }
@@ -1129,7 +1383,8 @@ private fun SettingsCategoriesSubPage(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(if (!cat.isDefault) Modifier.clickable { onEditCategory(cat) } else Modifier)
+                        // Debts & Loans and Managed Funds are the app's own: it relies on them.
+                        .then(if (cat.systemKey == null) Modifier.clickable(role = Role.Button, onClickLabel = "Edit") { onEditCategory(cat) } else Modifier)
                         .heightIn(min = 60.dp)
                         .padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -1142,7 +1397,7 @@ private fun SettingsCategoriesSubPage(
                         color = colors.primaryText,
                         modifier = Modifier.weight(1f)
                     )
-                    if (cat.isDefault) {
+                    if (cat.systemKey != null) {
                         Text(
                             text = "Default",
                             style = appFont(15, FontWeight.Medium),
@@ -1330,7 +1585,8 @@ fun NewCategoryDialog(
                                 emoji = emoji,
                                 colorHex = colorHex,
                                 type = type,
-                                isDefault = editingCategory?.isDefault ?: false,
+                                // One of the built-in ones becomes the user's own once it's changed.
+                                isDefault = false,
                                 systemKey = editingCategory?.systemKey
                             )
                         )

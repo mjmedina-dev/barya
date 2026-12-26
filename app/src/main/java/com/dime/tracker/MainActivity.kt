@@ -91,6 +91,8 @@ import com.dime.tracker.model.CoffeeReminder
 import com.dime.tracker.model.DimeAnalytics
 import com.dime.tracker.model.LaunchShortcutAction
 import com.dime.tracker.model.PinHasher
+import com.dime.tracker.model.RepeatCycle
+import com.dime.tracker.model.Transaction
 import com.dime.tracker.model.TransactionType
 import com.dime.tracker.reminders.BaryaReminderScheduler
 import com.dime.tracker.ui.components.dimePressableScale
@@ -317,7 +319,7 @@ class MainActivity : FragmentActivity() {
     private fun requestHighRefreshRateDisplayMode() {
         runCatching {
             val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                display
+                display ?: windowManager.defaultDisplay
             } else {
                 windowManager.defaultDisplay
             } ?: return
@@ -330,9 +332,10 @@ class MainActivity : FragmentActivity() {
                 .maxByOrNull { it.refreshRate }
                 ?: return
 
-            if (fastestMode.modeId != currentMode.modeId) {
+            if (fastestMode.modeId != currentMode.modeId || window.attributes.preferredRefreshRate != fastestMode.refreshRate) {
                 window.attributes = window.attributes.apply {
                     preferredDisplayModeId = fastestMode.modeId
+                    preferredRefreshRate = fastestMode.refreshRate
                 }
             }
         }
@@ -468,6 +471,24 @@ private fun BaryaAppScreen(
         if (uri != null) viewModel.restoreBackupFromUri(uri)
     }
 
+    val backupFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { folder: Uri? ->
+        if (folder != null) viewModel.chooseBackupFolder(folder)
+    }
+    LaunchedEffect(Unit) { viewModel.backUpIfDue() }
+
+    // The alerts are on from the start, but Android 13+ shows none until they're allowed. Asked once, when something
+    // the user just saved first has something to tell them about.
+    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    fun askForNotifications() {
+        if (android.os.Build.VERSION.SDK_INT < 33 || BaryaReminderScheduler.hasNotificationPermission(context)) return
+        val prefs = SettingsStore.prefs(context)
+        if (prefs.getBoolean(SettingsStore.KEY_NOTIFICATIONS_ASKED, false)) return
+        prefs.edit().putBoolean(SettingsStore.KEY_NOTIFICATIONS_ASKED, true).apply()
+        notificationLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+    }
+
     // Handle widget / notification / shortcut actions (after unlock if required)
     LaunchedEffect(pendingShortcut, requiresLock) {
         val action = pendingShortcut ?: return@LaunchedEffect
@@ -540,6 +561,20 @@ private fun BaryaAppScreen(
         }
     }
 
+    fun logAgain(tx: Transaction) = viewModel.logAgain(tx) { id ->
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = snackbarHostState.showSnackbar(message = "Logged again for today", actionLabel = undoLabel, duration = SnackbarDuration.Long)
+            if (result == SnackbarResult.ActionPerformed) viewModel.deleteTransaction(id)
+        }
+    }
+    val editTransaction = remember {
+        { tx: Transaction ->
+            editingTransactionId = tx.id
+            showTransactionSheet = true
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -591,10 +626,9 @@ private fun BaryaAppScreen(
                     newTransactionType = TransactionType.EXPENSE
                     showTransactionSheet = true
                 },
-                onEditTransaction = { tx ->
-                    editingTransactionId = tx.id
-                    showTransactionSheet = true
-                },
+                onEditTransaction = editTransaction,
+                onLogAgain = ::logAgain,
+                overallBudget = uiState.overallBudgetStatus,
                 today = uiState.today,
                 modifier = pageModifier
             )
@@ -605,10 +639,7 @@ private fun BaryaAppScreen(
                 selectedPeriod = uiState.selectedPeriod,
                 onSelectPeriod = viewModel::selectPeriod,
                 settings = uiState.settings,
-                onEditTransaction = { tx ->
-                    editingTransactionId = tx.id
-                    showTransactionSheet = true
-                },
+                onEditTransaction = editTransaction,
                 today = uiState.today,
                 modifier = pageModifier
             )
@@ -620,9 +651,15 @@ private fun BaryaAppScreen(
                 debts = uiState.debts,
                 debtSummary = uiState.debtSummary,
                 settings = uiState.settings,
-                onSaveBudget = viewModel::saveBudget,
+                onSaveBudget = { budget ->
+                    viewModel.saveBudget(budget)
+                    if (uiState.settings.budgetAlerts) askForNotifications()
+                },
                 onDeleteBudget = viewModel::deleteBudget,
-                onSaveDebt = viewModel::saveDebt,
+                onSaveDebt = { debt, log, accountId, managedSide, series ->
+                    viewModel.saveDebt(debt, log, accountId, managedSide, series)
+                    if (uiState.settings.debtReminders && (debt.dueEpochDay != null || debt.repeat != null)) askForNotifications()
+                },
                 onRecordDebtPayment = viewModel::recordDebtPayment,
                 onReopenDebt = viewModel::reopenDebt,
                 onDeleteDebt = viewModel::deleteDebt,
@@ -635,8 +672,8 @@ private fun BaryaAppScreen(
                 onSaveAccount = viewModel::saveAccount,
                 onDeleteAccount = viewModel::deleteAccount,
                 transfers = viewModel.transfers.collectAsStateWithLifecycle().value,
-                onMoveMoney = { fromId, toId, amount ->
-                    viewModel.moveMoney(fromId, toId, amount) { transfer ->
+                onMoveMoney = { fromId, toId, amount, date ->
+                    viewModel.moveMoney(fromId, toId, amount, date) { transfer ->
                         val moved = DimeAnalytics.formatCurrency(transfer.amount, uiState.settings.currency)
                         val toName = accounts.firstOrNull { it.id == transfer.toAccountId }?.name
                         scope.launch {
@@ -659,6 +696,10 @@ private fun BaryaAppScreen(
                 debtOriginOf = viewModel::debtOrigin,
                 onSetDebtAccount = viewModel::setDebtAccount,
                 onCreateCategory = viewModel::addCategory,
+                transactions = uiState.transactions,
+                categoriesById = uiState.categoriesById,
+                onEditTransaction = editTransaction,
+                onMatchBalance = viewModel::matchBalance,
                 openNewBudgetSignal = openNewBudgetSignal,
                 onConsumeNewBudgetSignal = { openNewBudgetSignal = 0 },
                 today = uiState.today,
@@ -673,6 +714,13 @@ private fun BaryaAppScreen(
                 onAddCategory = { viewModel.addCategory(it) },
                 onUpdateCategory = viewModel::updateCategory,
                 onDeleteCategory = viewModel::deleteCategory,
+                categoryUse = remember(uiState.transactions) { uiState.transactions.groupingBy { it.categoryId }.eachCount() },
+                autoBackup = viewModel.autoBackup.collectAsStateWithLifecycle().value,
+                onChooseBackupFolder = {
+                    onSuppressNextAutoLock()
+                    backupFolderLauncher.launch(null)
+                },
+                onTurnOffAutoBackup = viewModel::turnOffAutoBackup,
                 onResetAllData = viewModel::clearAllData,
                 onLoadSampleData = if (BuildConfig.SAMPLE_DATA) ({
                     viewModel.loadSampleData()
@@ -735,8 +783,14 @@ private fun BaryaAppScreen(
                 showTransactionSheet = false
                 editingTransactionId = null
             },
-            onSave = viewModel::saveTransaction,
+            onSave = { tx, series ->
+                viewModel.saveTransaction(tx, series)
+                if (uiState.settings.billReminders && tx.repeatCycle != RepeatCycle.NONE) askForNotifications()
+            },
+            endsSeries = viewModel::endsSeries,
             onSaveAsDebt = viewModel::saveTransactionAsDebt,
+            debts = uiState.debts,
+            deletesDebt = viewModel::deletesDebt,
             onStopRepeating = viewModel::stopRepeating,
             accounts = accounts,
             onDelete = ::deleteWithUndo,
@@ -785,17 +839,18 @@ private fun DimeCustomTabBar(
 ) {
     val view = LocalView.current
     val bg = BaryaTheme.colors.primaryBackground
+    val fadeBrush = remember(bg) {
+        Brush.verticalGradient(
+            0f to bg.copy(alpha = 0f),
+            0.36f to bg.copy(alpha = 0.92f),
+            1f to bg
+        )
+    }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    0f to bg.copy(alpha = 0f),
-                    0.36f to bg.copy(alpha = 0.92f),
-                    1f to bg
-                )
-            )
+            .background(fadeBrush)
             // Swallows taps so they don't reach the list behind the bar.
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
     ) {

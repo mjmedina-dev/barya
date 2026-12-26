@@ -48,7 +48,7 @@ private class FakeBaryaRepository : BaryaRepository {
     private val _settings = MutableStateFlow(AppSettings())
 
     override fun refreshAll() = Unit
-    override fun saveTransaction(tx: Transaction) {
+    override fun saveTransaction(tx: Transaction, onSaved: ((Long) -> Unit)?) {
         val id = if (tx.id == 0L) (transactions.value.size + 1L) else tx.id
         transactions.value = transactions.value.filterNot { it.id == id } + tx.copy(id = id)
     }
@@ -60,7 +60,7 @@ private class FakeBaryaRepository : BaryaRepository {
         categories.value = categories.value + category.copy(id = newId)
         onCreated?.invoke(newId)
     }
-    override fun deleteCategory(categoryId: Long, onResult: ((Boolean) -> Unit)?) {
+    override fun deleteCategory(categoryId: Long, moveToId: Long?, onResult: ((Boolean) -> Unit)?) {
         if (transactions.value.any { it.categoryId == categoryId }) {
             onResult?.invoke(false)
             return

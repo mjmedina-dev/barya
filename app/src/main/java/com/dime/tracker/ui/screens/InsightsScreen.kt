@@ -121,6 +121,9 @@ private enum class Frame(val label: String) { WEEK("Week"), MONTH("Month"), YEAR
 
 private enum class BarUnit { DAY, WEEK, MONTH }
 
+/** A repeating expense: the entry it repeats from, its next charge, and the newest entry of its series. */
+private class RecurringExpense(val root: Transaction, val next: LocalDate, val newest: Transaction)
+
 /** One bar: a day, a week or a month of the period. */
 internal class ChartBucket(val start: LocalDate, val end: LocalDate, val label: String, val value: Double, val isCurrent: Boolean, val isFuture: Boolean)
 
@@ -175,6 +178,7 @@ private fun chartBuckets(frame: Frame, start: LocalDate, end: LocalDate, list: L
 private fun monthly(t: Transaction) = when (t.repeatCycle) {
     RepeatCycle.DAILY -> t.amount * 365 / 12
     RepeatCycle.WEEKLY -> t.amount * 52 / 12
+    RepeatCycle.TWICE_MONTHLY -> t.amount * 2
     RepeatCycle.MONTHLY -> t.amount
     RepeatCycle.YEARLY -> t.amount / 12
     RepeatCycle.NONE -> 0.0
@@ -225,8 +229,8 @@ fun InsightsScreen(
     val current = remember(past, start, end) { past.filter { it.dateEpochDay in start.toEpochDay()..end.toEpochDay() } }
     val previous = remember(past, prevStart, prevEnd) { past.filter { it.dateEpochDay in prevStart.toEpochDay()..prevEnd.toEpochDay() } }
     fun total(list: List<Transaction>, type: TransactionType) = list.sumOf { if (it.type == type) it.amount else 0.0 }
-    val spent = total(current, TransactionType.EXPENSE)
-    val income = total(current, TransactionType.INCOME)
+    val spent = remember(current) { total(current, TransactionType.EXPENSE) }
+    val income = remember(current) { total(current, TransactionType.INCOME) }
     val expenses = remember(current) { current.filter { it.type == TransactionType.EXPENSE } }
     val bars = remember(expenses, frame, start, end, todayEpoch) { chartBuckets(frame, start, end, expenses, today) }
     // Dime's averageSpan: days (months in a year) from the first thing logged to today.
@@ -240,12 +244,17 @@ fun InsightsScreen(
     val breakdown = remember(current, categoriesById) { DimeAnalytics.calculateCategoryBreakdown(current, categoriesById, TransactionType.EXPENSE) }
     val largest = remember(expenses) { expenses.sortedByDescending { it.amount } }
     // Dime's recurring: repeating expenses at their next charge, soonest first, in a current period only.
-    val recurring = remember(transactions, todayEpoch) {
+    val recurring = remember(transactions, todayEpoch, categoriesById) {
+        val charges = transactions.filter { it.templateId != null }.groupBy { it.templateId }
         transactions.filter { it.repeatCycle != RepeatCycle.NONE && it.templateId == null && it.type == TransactionType.EXPENSE && DimeAnalytics.isOwnEntry(it, categoriesById) }
-            .map { it to DimeAnalytics.nextCharge(it, today) }
-            .sortedWith(compareBy<Pair<Transaction, LocalDate>> { it.second }.thenByDescending { it.first.amount })
+            .map { root ->
+                // What a tap opens: the one it repeats from may be months old, and changing that would rewrite an old record.
+                val newest = (charges[root.id].orEmpty() + root).maxWith(compareBy({ it.dateEpochDay }, { it.id }))
+                RecurringExpense(root, DimeAnalytics.nextCharge(root, today), newest)
+            }
+            .sortedWith(compareBy<RecurringExpense> { it.next }.thenByDescending { it.root.amount })
     }
-    val prevSpent = total(previous, TransactionType.EXPENSE)
+    val prevSpent = remember(previous) { total(previous, TransactionType.EXPENSE) }
     val forecast = remember(expenses, transactions, categoriesById, isCurrent, custom, start, end, todayEpoch) {
         if (!isCurrent || custom) null
         else DimeAnalytics.forecastSpending(
@@ -365,23 +374,26 @@ fun InsightsScreen(
 
                 // Dime's cash flow: six whole periods once tracking covers them, else finer slots ending now.
                 if (settings.incomeTracking && !custom) {
-                    val tracked = firstDay?.let(LocalDate::ofEpochDay) ?: start
-                    val periods = (5 downTo 0).map { back -> frameRange(frame, today, monday, offset - back) }
-                    val usesPeriods = periods.count { it.second.isAfter(tracked) || it.second == tracked } >= 5
-                    val slots: List<Triple<LocalDate, LocalDate, String>> = if (usesPeriods) periods.map { (s, e) ->
-                        Triple(s, e, when (frame) { Frame.WEEK -> s.format(DAY_MONTH_SHORT); Frame.MONTH -> s.plusDays(15).format(MONTH_SHORT); else -> s.year.toString() })
-                    } else {
-                        val reference = if (frame == Frame.WEEK || !isCurrent) end else today
-                        when (frame) {
-                            Frame.WEEK -> (6 downTo 0).map { reference.minusDays(it.toLong()).let { d -> Triple(d, d, d.format(WEEKDAY_SHORT)) } }
-                            Frame.MONTH -> {
-                                val wk = reference.with(TemporalAdjusters.previousOrSame(if (monday) DayOfWeek.MONDAY else DayOfWeek.SUNDAY))
-                                (5 downTo 0).map { wk.minusWeeks(it.toLong()).let { d -> Triple(d, d.plusDays(6), d.format(DAY_MONTH_SHORT)) } }
+                    val (usesPeriods, slots) = remember(frame, todayEpoch, monday, offset, firstDay, start, end, isCurrent) {
+                        val tracked = firstDay?.let(LocalDate::ofEpochDay) ?: start
+                        val periods = (5 downTo 0).map { back -> frameRange(frame, today, monday, offset - back) }
+                        val whole = periods.count { it.second.isAfter(tracked) || it.second == tracked } >= 5
+                        val list: List<Triple<LocalDate, LocalDate, String>> = if (whole) periods.map { (s, e) ->
+                            Triple(s, e, when (frame) { Frame.WEEK -> s.format(DAY_MONTH_SHORT); Frame.MONTH -> s.plusDays(15).format(MONTH_SHORT); else -> s.year.toString() })
+                        } else {
+                            val reference = if (frame == Frame.WEEK || !isCurrent) end else today
+                            when (frame) {
+                                Frame.WEEK -> (6 downTo 0).map { reference.minusDays(it.toLong()).let { d -> Triple(d, d, d.format(WEEKDAY_SHORT)) } }
+                                Frame.MONTH -> {
+                                    val wk = reference.with(TemporalAdjusters.previousOrSame(if (monday) DayOfWeek.MONDAY else DayOfWeek.SUNDAY))
+                                    (5 downTo 0).map { wk.minusWeeks(it.toLong()).let { d -> Triple(d, d.plusDays(6), d.format(DAY_MONTH_SHORT)) } }
+                                }
+                                else -> (5 downTo 0).map { reference.withDayOfMonth(1).minusMonths(it.toLong()).let { d -> Triple(d, YearMonth.from(d).atEndOfMonth(), d.format(MONTH_SHORT)) } }
                             }
-                            else -> (5 downTo 0).map { reference.withDayOfMonth(1).minusMonths(it.toLong()).let { d -> Triple(d, YearMonth.from(d).atEndOfMonth(), d.format(MONTH_SHORT)) } }
                         }
+                        whole to list
                     }
-                    val points = remember(past, slots) {
+                    val points = remember(past, slots, usesPeriods, start, end) {
                         slots.map { (s, e, label) ->
                             val inSlot = past.filter { it.dateEpochDay in s.toEpochDay()..e.toEpochDay() }
                             CashPoint(label, total(inSlot, TransactionType.INCOME), total(inSlot, TransactionType.EXPENSE), if (usesPeriods) s == start else !e.isBefore(start) && !s.isAfter(end))
@@ -428,7 +440,7 @@ fun InsightsScreen(
                 }
 
                 if (isCurrent && !custom && recurring.isNotEmpty()) {
-                    val perMonth = recurring.sumOf { monthly(it.first) }
+                    val perMonth = recurring.sumOf { monthly(it.root) }
                     DimeInsightsCard(padding = PaddingValues(bottom = 12.dp), onClick = { route = InsightsRoute.Recurring }) {
                         Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -441,8 +453,8 @@ fun InsightsScreen(
                                 Text("/month", style = appFont(17, FontWeight.Medium), color = colors.subtitleText, maxLines = 1, modifier = Modifier.padding(start = 2.dp, bottom = 2.dp))
                             }
                         }
-                        recurring.take(3).forEach { (tx, next) ->
-                            InsightsTransactionRow(tx, categoriesById[tx.categoryId], settings, onEditTransaction, Modifier.padding(horizontal = 6.dp), subtitle = dueText(next, today))
+                        recurring.take(3).forEach { item ->
+                            InsightsTransactionRow(item.root, categoriesById[item.root.categoryId], settings, { onEditTransaction(item.newest) }, Modifier.padding(horizontal = 6.dp), subtitle = dueText(item.next, today))
                         }
                     }
                 }
@@ -494,17 +506,32 @@ fun InsightsScreen(
                     contentPadding = PaddingValues(horizontal = 10.dp)
                 ) {
                     when (open) {
-                        InsightsRoute.AllCategories -> items(breakdown) { item ->
+                        InsightsRoute.AllCategories -> items(breakdown, key = { it.category.id }, contentType = { "category_row" }) { item ->
                             CategoryRow(item, settings) { route = InsightsRoute.CategoryDetail(item.category.id) }
                         }
-                        InsightsRoute.Largest -> items(largest) { InsightsTransactionRow(it, categoriesById[it.categoryId], settings, onEditTransaction) }
+                        InsightsRoute.Largest -> items(largest, key = { it.id }, contentType = { "tx_row" }) { InsightsTransactionRow(it, categoriesById[it.categoryId], settings, onEditTransaction) }
                         InsightsRoute.Recurring -> {
-                            item { Box(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) { Amount(recurring.sumOf { monthly(it.first) }, settings, 34) } }
-                            items(recurring) { (tx, next) -> InsightsTransactionRow(tx, categoriesById[tx.categoryId], settings, onEditTransaction, subtitle = "${dueText(next, today)} · ${tx.repeatCycle.shortLabel}") }
+                            item(key = "recurring_total", contentType = "total") { Box(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) { Amount(recurring.sumOf { monthly(it.root) }, settings, 34) } }
+                            items(recurring, key = { it.root.id }, contentType = { "tx_row" }) { item ->
+                                InsightsTransactionRow(item.root, categoriesById[item.root.categoryId], settings, { onEditTransaction(item.newest) }, subtitle = "${dueText(item.next, today)} · ${item.root.repeatCycle.shortLabel}")
+                            }
                         }
                         is InsightsRoute.CategoryDetail, is InsightsRoute.Bar -> {
-                            item { Box(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) { Amount(entries.sumOf { it.amount }, settings, 34) } }
-                            items(entries) { InsightsTransactionRow(it, categoriesById[it.categoryId], settings, onEditTransaction) }
+                            item(key = "detail_total", contentType = "total") {
+                                Column(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) {
+                                    val sum = entries.sumOf { it.amount }
+                                    Amount(sum, settings, 34)
+                                    if (open is InsightsRoute.CategoryDetail) {
+                                        // A period that isn't over is compared with the one before up to the same day.
+                                        val soFar = !custom && isCurrent && today.isBefore(end)
+                                        val until = if (soFar) prevStart.plusDays(ChronoUnit.DAYS.between(start, today)) else prevEnd
+                                        val was = total(previous.filter { it.categoryId == open.categoryId && !it.localDate.isAfter(until) }, TransactionType.EXPENSE)
+                                        val more = DimeAnalytics.roundToCents(sum - was)
+                                        if (was > 0.005 && more != 0.0) ChangeLabel(money(abs(more)), more > 0, if (soFar) "this time $previousName" else previousName, Modifier.padding(top = 2.dp))
+                                    }
+                                }
+                            }
+                            items(entries, key = { it.id }, contentType = { "tx_row" }) { InsightsTransactionRow(it, categoriesById[it.categoryId], settings, onEditTransaction) }
                         }
                     }
                 }
@@ -638,16 +665,20 @@ private fun Amount(amount: Double, settings: AppSettings, size: Int, signed: Boo
 
 /** Dime's `InsightsChangeLabel`: an arrow and a percentage, red for more spending, green for less. */
 @Composable
-internal fun ChangeLabel(percent: Int, previous: String, modifier: Modifier = Modifier) {
-    val tint = if (percent > 0) BaryaTheme.colors.alertRed else BaryaTheme.colors.incomeGreen
+internal fun ChangeLabel(percent: Int, previous: String, modifier: Modifier = Modifier) = ChangeLabel("${abs(percent)}%", percent > 0, previous, modifier)
+
+/** The same for a [change] already written out: a percentage, or an amount. */
+@Composable
+private fun ChangeLabel(change: String, more: Boolean, previous: String, modifier: Modifier = Modifier) {
+    val tint = if (more) BaryaTheme.colors.alertRed else BaryaTheme.colors.incomeGreen
     Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier) {
         Icon(
             painterResource(R.drawable.ic_sf_arrow_up),
             contentDescription = null,
             tint = tint,
-            modifier = Modifier.size(11.dp, 13.dp).rotate(if (percent > 0) 0f else 180f)
+            modifier = Modifier.size(11.dp, 13.dp).rotate(if (more) 0f else 180f)
         )
-        Text(" ${abs(percent)}% ${if (percent > 0) "more" else "less"} than $previous", style = appFont(15, FontWeight.Medium), color = tint, maxLines = 1)
+        Text(" $change ${if (more) "more" else "less"} than $previous", style = appFont(15, FontWeight.Medium), color = tint, maxLines = 2)
     }
 }
 
@@ -733,7 +764,7 @@ internal fun Chevron(icon: Int, description: String, enabled: Boolean, onClick: 
 
 private val DAY_MONTH_YEAR = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US)
 
-private fun rangeTitle(start: Long, end: Long, today: LocalDate): String {
+internal fun rangeTitle(start: Long, end: Long, today: LocalDate): String {
     val s = LocalDate.ofEpochDay(start)
     val e = LocalDate.ofEpochDay(end)
     val fmt = if (s.year == today.year && e.year == today.year) DAY_MONTH else DAY_MONTH_YEAR
@@ -746,9 +777,9 @@ private fun rangeTitle(start: Long, end: Long, today: LocalDate): String {
 
 private enum class CalendarMode { DAY, RANGE }
 
-/** The calendar behind the date bar: one day, or a run of days. */
+/** The calendar behind the date bar and the Log's date filter: one day, or a run of days. */
 @Composable
-private fun InsightsCalendarSheet(initialStart: Long?, initialEnd: Long?, today: LocalDate, startWeekOnMonday: Boolean, range: Boolean, onDismiss: () -> Unit, onPick: (Long, Long) -> Unit) {
+internal fun InsightsCalendarSheet(initialStart: Long?, initialEnd: Long?, today: LocalDate, startWeekOnMonday: Boolean, range: Boolean, onDismiss: () -> Unit, onPick: (Long, Long) -> Unit) {
     var mode by rememberSaveable { mutableStateOf(if (range || initialStart != null && initialStart != initialEnd) CalendarMode.RANGE else CalendarMode.DAY) }
     var start by rememberSaveable { androidx.compose.runtime.mutableLongStateOf(initialStart ?: today.toEpochDay()) }
     // Null while a range waits for its second day.

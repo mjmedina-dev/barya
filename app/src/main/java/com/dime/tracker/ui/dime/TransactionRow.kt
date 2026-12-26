@@ -81,7 +81,6 @@ fun TransactionRow(
     onSwipeDelete: ((confirmed: Boolean) -> Unit)? = null,
 ) {
     val colors = Dime.colors
-    val haptics = LocalHapticFeedback.current
     val screenWidth = LocalWindowInfo.current.containerSize.width.toFloat().coerceAtLeast(1f)
 
     // Read while drawing, never while composing, so a swipe only moves the row instead of redoing it every frame.
@@ -110,12 +109,9 @@ fun TransactionRow(
                 .combinedClickable(
                     interactionSource = interaction,
                     indication = null,
-                    onLongClick = if (actions.isEmpty()) null else {
-                        {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            showMenu = true
-                        }
-                    },
+                    onLongClickLabel = if (actions.isEmpty()) null else "Show options",
+                    // It buzzes by itself.
+                    onLongClick = if (actions.isEmpty()) null else ({ showMenu = true }),
                     onClick = onClick,
                 )
                 .then(
